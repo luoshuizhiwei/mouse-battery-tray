@@ -407,12 +407,19 @@ internal sealed class TrayContext : ApplicationContext {
     Form manager; Label managerDevice, managerConnection, managerCharge, managerCompanion; Panel chip, managerReadout; CheckBox managerStartup; PositionPicker positionPicker;
     string readoutText="--"; Color readoutColor;
     int chipDesignWidth=120; string chipKey;
+    // Content fingerprint of the last card paint; the equal-string case is the
+    // normal one, so the sets below stay allocation-free on the hot path.
+    string lastPaintKey;
     Panel managerTrack;
     const float NotchHalf=1f; // notch centers on the 20%/10% mark (width 2)
     bool managerLight;
     int managerLevel;
     bool busy,closing,updatingSettings,disposed;
     long nextPoll; int pollInterval=5000;
+    // Repaint tallies for the two self-drawn card surfaces. They are the only
+    // elements that can flash the settings card, so the resident diagnostics
+    // keep them visible instead of guessing from the outside.
+    internal int readoutPaints,trackPaints;
     string lastStatus="",failure="尚未读取";
     int position;
     bool showOnStart;
@@ -564,6 +571,7 @@ internal sealed class TrayContext : ApplicationContext {
         string status=visible ? text : "未连接或电量暂不可用\n"+failure;
         if(manager!=null && !manager.IsDisposed) UpdateManagerDisplay(visible);
         string diagnostic="TaskbarDataVisible="+visible+"\nPosition="+position+"\n"+status+"\nStartup="+startupEnabled+"\nReadError="+failure+"\nActiveKey="+(state.ActiveKey??"(none)")+"\nRawInput="+(rawInputOk?"on":"off")+"\nDispatcherMsgs="+dispatcher.Total+"\nDispatcherRaw="+dispatcher.Raw+"\nRawSeen="+rawSeen+"\nRawReg="+rawRegInfo+"\nDevNodesChanged="+deviceNodesChanged+"\nTokens="+state.TokenDump+"\nRawLast="+rawLast+"\nRawInputError="+rawInputError+"\nDevices="+state.Describe(now)+"\nPollInterval="+pollInterval+"\nNative="+(native!=null ? native.Status : "降级托盘（"+degradedReason+"）");
+        diagnostic+=Environment.NewLine+"Repaints="+readoutPaints+"/"+trackPaints;
         if(diagnostic!=lastStatus) {
             try { File.WriteAllText(statusPath,DateTimeOffset.Now.ToString("o")+"\n"+diagnostic,Encoding.UTF8); }
             catch(IOException ex) { ShowFileError(ex.Message); }
@@ -691,18 +699,25 @@ internal sealed class TrayContext : ApplicationContext {
             managerCompanion.Text=tip.Substring(nl+1);
             managerCompanion.ForeColor=tip.IndexOf("旧读数")>=0 ? amberText : MouseBattery.Ui.Overlay(surface,255,MouseBattery.Ui.WithAlpha(subtext,190));
         }
-        // Keep the unit glued to the numeral's right edge and on its baseline,
-        // regardless of 1-3 digit widths.
-        managerReadout.Invalidate();
-        managerTrack.Invalidate();
-        if(positionPicker!=null && !positionPicker.IsDisposed) { positionPicker.Gaming=shown!=null&&shown.Gaming; positionPicker.Percent=managerLevel; positionPicker.Invalidate(); }
+        // Repaint the self-drawn surfaces only when something they draw actually
+        // changed. This used to invalidate on every 250 ms tick, which repainted
+        // two transparent, non-buffered panels four times a second and made the
+        // card visibly flash (measured 42 repaints per 10 s while completely idle).
+        string paintKey=(shown==null ? "-" : shown.UnitId)+"|"+readoutText+"|"+readoutColor.ToArgb()+"|"+managerLevel+"|"+(reconnecting?1:0)+"|"+managerDevice.Text+"|"+managerCharge.Text+"|"+managerConnection.Text+"|"+(hasCompanion?managerCompanion.Text:"")+"|"+(shown!=null&&shown.Gaming?1:0);
+        if(paintKey!=lastPaintKey) {
+            lastPaintKey=paintKey;
+            managerReadout.Invalidate();
+            managerTrack.Invalidate();
+            if(positionPicker!=null && !positionPicker.IsDisposed) { positionPicker.Gaming=shown!=null&&shown.Gaming; positionPicker.Percent=managerLevel; positionPicker.Invalidate(); }
+        }
         if(manager!=null && !manager.IsDisposed) {
             // Chip hugs its text and pins its right edge to the shared 500 rail
             // (§3.3); remeasure only when the product line flips.
             chip.Visible=shown!=null;
             if(shown!=null) {
                 string key=shown.Gaming ? "g" : "o";
-                if(key!=chipKey) {
+                bool chipChanged=key!=chipKey;
+                if(chipChanged) {
                     chipKey=key;
                     float k;
                     using(var gg=manager.CreateGraphics()) k=gg.DpiX/96f;
@@ -714,7 +729,8 @@ internal sealed class TrayContext : ApplicationContext {
                     chip.Size=new Size((int)Math.Ceiling(chipDesignWidth*k),(int)Math.Ceiling(20*k));
                     chip.Location=new Point((int)Math.Round((500-chipDesignWidth)*k),(int)Math.Round(18*k));
                 }
-                chip.Invalidate();
+                // Only a product-line flip changes what this chip draws.
+                if(chipChanged) chip.Invalidate();
             }
         }
     }
@@ -723,6 +739,7 @@ internal sealed class TrayContext : ApplicationContext {
             bool light=AppsUseLightTheme();
             managerLight=light;
             chipKey=null; // theme/DPI may differ from the previous window instance
+            lastPaintKey=null; // a rebuilt window must paint its card once
             System.Drawing.Icon appIcon=null;
             try { appIcon=System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch(System.ArgumentException) { }
             Color background=MouseBattery.Ui.Base(light);
@@ -796,6 +813,7 @@ internal sealed class TrayContext : ApplicationContext {
             };
             managerReadout=new Panel { Location=new Point(20,46+aPad),Size=new Size(220,56),BackColor=Color.Transparent };
             managerReadout.Paint+=delegate(object sender,PaintEventArgs e) {
+                readoutPaints++;
                 var g=e.Graphics; g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAlias;
                 if(string.IsNullOrEmpty(readoutText)) return;
                 // Paint in DIP space: the control bounds are DPI-scaled but the
@@ -824,6 +842,7 @@ internal sealed class TrayContext : ApplicationContext {
             managerTrack=new Panel { Location=new Point(20,110+aPad),Size=new Size(MouseBattery.Ui.WidthCardContent,MouseBattery.Ui.HeightTrackBand),BackColor=Color.Transparent,AccessibleName="当前电量刻度" };
             managerCompanion=new Label { Location=new Point(20,134+aPad),Size=new Size(480,17),Font=new Font("Segoe UI Variable Text",MouseBattery.Ui.PtFromDip(MouseBattery.Ui.SizeMeta)),ForeColor=MouseBattery.Ui.Overlay(surface,255,MouseBattery.Ui.WithAlpha(muted,190)),Visible=false ,BackColor=Color.Transparent};
             managerTrack.Paint+=delegate(object sender,PaintEventArgs e) {
+                trackPaints++;
                 var g=e.Graphics; g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
                 float k=managerTrack.Width/(float)MouseBattery.Ui.WidthCardContent;
                 g.ScaleTransform(k,k);

@@ -51,12 +51,22 @@ internal sealed class BatterySource {
 
     static byte AddressFor(HidDevice d) { return d.Pid==0xC54D ? (byte)1 : d.Pid==0xC548 ? (byte)0 : (byte)255; }
     // A Bolt receiver hosts up to three paired devices on distinct HID++ indices;
-    // channel 1 on the Easy-Switch does not imply index 1. Sweep once at discovery.
+    // channel 1 on the Easy-Switch does not imply index 1. A hit is kept for the
+    // receiver's lifetime, but a miss is only a hint: the mouse may still be
+    // asleep, or another HID++ client may hold the receiver during the scan.
+    // Caching a miss forever kept the app stuck on "no mouse" until the next
+    // reboot, so a miss expires and the sweep retries at a bounded cadence.
+    const long BoltSweepRetryMs=5000;
+    static readonly byte[] NoBoltIndex=new byte[0];
     readonly Dictionary<string,byte[]> boltSweep=new Dictionary<string,byte[]>();
-    byte[] BoltIndices(HidDevice receiver) {
+    readonly Dictionary<string,long> boltRetryAt=new Dictionary<string,long>();
+    byte[] BoltIndices(HidDevice receiver,long nowMs) {
         byte[] cached;
         if(boltSweep.TryGetValue(receiver.Path,out cached)) return cached;
-        cached=new byte[0];
+        long retryAt;
+        if(boltRetryAt.TryGetValue(receiver.Path,out retryAt) && nowMs<retryAt) return NoBoltIndex;
+        boltRetryAt[receiver.Path]=nowMs+BoltSweepRetryMs;
+        byte[] found=NoBoltIndex;
         try {
             using(var h=new HidConnection(receiver)) {
                 foreach(byte addr in new byte[]{1,2,3}) {
@@ -64,13 +74,23 @@ internal sealed class BatterySource {
                         byte fw=h.Feature(addr,3);
                         if(fw==0) continue;
                         byte[] identity=h.Query(addr,fw,0);
-                        if(identity.Length>=13 && identity[7]==0xB0 && identity[8]==0x2C) { cached=new byte[]{addr}; break; }
+                        if(identity.Length>=13 && identity[7]==0xB0 && identity[8]==0x2C) { found=new byte[]{addr}; break; }
                     } catch(TimeoutException) { } catch(IOException) { }
                 }
             }
         } catch(Win32Exception) { } catch(IOException) { }
-        boltSweep[receiver.Path]=cached;
-        return cached;
+        if(found.Length>0) { boltSweep[receiver.Path]=found; boltRetryAt.Remove(receiver.Path); }
+        return found;
+    }
+    // A receiver that leaves the bus drops both caches: a stale miss must not
+    // survive a replug onto the very same interface path.
+    void PruneBoltCache(HashSet<string> present) {
+        var stale=new List<string>();
+        foreach(var k in boltSweep.Keys) if(!present.Contains(k)) stale.Add(k);
+        foreach(var k in stale) boltSweep.Remove(k);
+        stale.Clear();
+        foreach(var k in boltRetryAt.Keys) if(!present.Contains(k)) stale.Add(k);
+        foreach(var k in stale) boltRetryAt.Remove(k);
     }
     internal static string ConnectionFor(HidDevice d) { return d.Pid==0xC0A0 ? "有线" : d.Pid==0xB02C ? "蓝牙" : d.Pid==0xC548 ? "Bolt 接收器" : "2.4G"; }
     // PRO X 2 DEX carries its pid at identity[9..10]; the M750 puts it at [7..8].
@@ -91,7 +111,7 @@ internal sealed class BatterySource {
                 if(fw==0) throw new IOException("Device identity feature unavailable");
                 byte[] identity=h.Query(e.Address,fw,0);
                 if(!SupportedIdentity(identity)) throw new IOException("Unsupported paired device: "+BitConverter.ToString(identity,7,4));
-                e.Gaming=IsGamingIdentity(identity);
+                bool gaming=IsGamingIdentity(identity);
                 byte nf=h.Feature(e.Address,5);
                 if(nf==0) throw new IOException("Device name feature unavailable");
                 int length=h.Query(e.Address,nf,0)[0];
@@ -102,13 +122,16 @@ internal sealed class BatterySource {
                     int n=Math.Min(part.Length,length-bytes.Count);
                     for(int i=0;i<n;i++) bytes.Add(part[i]);
                 }
-                e.Name=Encoding.UTF8.GetString(bytes.ToArray());
-                e.Unit=BitConverter.ToString(identity,1,4);
+                string name=Encoding.UTF8.GetString(bytes.ToArray());
+                string unit=BitConverter.ToString(identity,1,4);
                 byte bf=h.Feature(e.Address,0x1004);
                 if(bf==0) throw new IOException("Unified battery feature unavailable");
                 byte[] caps=h.Query(e.Address,bf,0);
                 if(caps.Length<2 || (caps[1]&2)==0) throw new IOException("Device does not report battery percentage");
-                e.Feature=bf;
+                // Publish identity only once every discovery step succeeded: a half
+                // discovered entry kept Feature==0 and would then query feature 0 on
+                // every later poll instead of retrying discovery.
+                e.Name=name; e.Unit=unit; e.Gaming=gaming; e.Feature=bf;
             }
             var reading=BatteryReading.Parse(h.Query(e.Address,e.Feature,0x10),e.Name,e.Unit,ConnectionFor(e.Device));
             reading.Gaming=e.Gaming;
@@ -129,14 +152,15 @@ internal sealed class BatterySource {
         var present=new HashSet<string>();
         foreach(var d in candidates) present.Add(d.Path);
         foreach(var kv in entries) if(!present.Contains(kv.Key)) kv.Value.WasPresent=false; // BLE sleep removed it
+        PruneBoltCache(present);
         var errors=new List<string>();
         foreach(var d in candidates) {
             Entry e;
             if(!entries.TryGetValue(d.Path,out e)) {
                 byte addr=AddressFor(d);
                 if(d.Pid==0xC548) {
-                    byte[] found=BoltIndices(d);
-                    if(found.Length==0) continue; // nothing paired on this Bolt
+                    byte[] found=BoltIndices(d,nowMs);
+                    if(found.Length==0) { errors.Add("接收器在位但未扫到已配对鼠标"); continue; } // nothing paired/awake on this Bolt
                     addr=found[0];
                 }
                 e=new Entry { Device=d, Address=addr };
@@ -144,7 +168,7 @@ internal sealed class BatterySource {
             } else e.Device=d;
             if(!e.WasPresent) { e.Failures=0; e.NextTryMs=0; e.WasPresent=true; } // fresh (re)appearance retries at once
             if(nowMs<e.NextTryMs) continue;
-            bool discover=e.Unit==null;
+            bool discover=e.Feature==0;
             try {
                 var r=Read(e,discover);
                 r.Path=d.Path;
