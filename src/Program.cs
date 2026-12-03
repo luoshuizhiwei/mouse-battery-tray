@@ -381,6 +381,30 @@ internal sealed class MessageWindow : Form {
     }
     protected override void WndProc(ref Message m) { Total++; if(m.Msg==0x00FF) Raw++; if(OnMessage!=null) OnMessage(m); base.WndProc(ref m); }
 }
+// Append-only event trail. The last status.txt snapshot cannot explain a
+// sequence like "Explorer restarted -> injection refused -> retried -> pill
+// came back"; a few timestamped lines can.
+internal static class EventLog {
+    static readonly object gate=new object();
+    static readonly string path=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"data","events.log");
+    internal static void Write(string message) {
+        lock(gate) {
+            try {
+                Directory.CreateDirectory(Path.GetDirectoryName(path));
+                var info=new FileInfo(path);
+                if(info.Exists && info.Length>256*1024) {
+                    string old=path+".1";
+                    if(File.Exists(old)) File.Delete(old);
+                    File.Move(path,old);
+                }
+                File.AppendAllText(path,DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm:ss.fff")+" "+message+Environment.NewLine,Encoding.UTF8);
+            }
+            // Logging is best effort: a locked or read-only data directory must
+            // never take the resident process down.
+            catch(IOException) { } catch(UnauthorizedAccessException) { }
+        }
+    }
+}
 internal sealed class TrayContext : ApplicationContext {
     // Identity of the build actually running, so a status snapshot can never be
     // read against the wrong binary again.
@@ -406,6 +430,7 @@ internal sealed class TrayContext : ApplicationContext {
     string degradedReason;
     int trayPercent=int.MinValue,trayPromoteAttempts;
     long nextTrayPromote;
+    long fallbackSince,pillBackSince;
     readonly System.Windows.Forms.Timer timer=new System.Windows.Forms.Timer();
     readonly MessageWindow dispatcher=new MessageWindow();
     readonly Dictionary<IntPtr,string> rawNames=new Dictionary<IntPtr,string>();
@@ -450,8 +475,9 @@ internal sealed class TrayContext : ApplicationContext {
         show=signal; showOnStart=manage;
         // A taskbar.dll fingerprint mismatch degrades to tray-icon display
         // instead of exiting; every other native failure stays fatal.
-        try { native=new NativeHost(); }
+        try { native=new NativeHost(); native.Log=delegate(string m) { EventLog.Write(m); }; }
         catch(NotSupportedException e) { EnterDegraded(e.Message); }
+        EventLog.Write("start build="+buildId+" manage="+manage+" native="+(native==null ? "degraded" : "loaded"));
         startupEnabled=Startup.Enabled;
         using(var key=Registry.CurrentUser.OpenSubKey(@"Software\MouseBatteryTray")) {
             object value=key==null ? null : key.GetValue("TaskbarPosition");
@@ -582,7 +608,8 @@ internal sealed class TrayContext : ApplicationContext {
             try { native.Maintain(); }
             catch(Win32Exception e) { EnterDegraded("任务栏连接异常："+e.Message);return; }
             catch(NotSupportedException e) { EnterDegraded(e.Message);return; }
-            if(native.Frozen) { EnterDegraded("任务栏胶囊已停止响应（心跳停更 30 秒以上），已切到托盘显示；重启资源管理器可恢复胶囊。");return; }
+            if(native.Frozen) { EventLog.Write("frozen "+native.Status); EnterDegraded("任务栏胶囊已停止响应（心跳停更 30 秒以上），已切到托盘显示；重启资源管理器可恢复胶囊。");return; }
+            UpdateFallbackIcon(visible);
         }
         string status=visible ? text : "未连接或电量暂不可用\n"+failure;
         if(manager!=null && !manager.IsDisposed) UpdateManagerDisplay(visible);
@@ -605,18 +632,48 @@ internal sealed class TrayContext : ApplicationContext {
     // modal box over whatever the user is doing is worse than a tray icon.
     private void EnterDegraded(string reason) {
         degraded=true; degradedReason=reason;
+        EventLog.Write("degraded "+reason);
         if(native!=null) { native.Dispose(); native=null; }
-        if(trayIcon==null) {
-            trayIconLight=AppsUseLightTheme();
-            trayIcon=new NotifyIcon { Text="鼠标电量",Visible=true };
-            var menu=new ContextMenuStrip();
-            menu.Items.Add("打开设置",null,delegate { ShowManager(); });
-            menu.Items.Add("退出工具",null,delegate { ExitThread(); });
-            trayIcon.ContextMenuStrip=menu;
-            trayIcon.DoubleClick+=delegate { ShowManager(); };
-        }
+        EnsureTrayIcon();
         UpdateTrayIcon(state.Visible(uptime.ElapsedMilliseconds),state.Tooltip(uptime.ElapsedMilliseconds));
         if(!degradedAnnounced) { degradedAnnounced=true; trayIcon.ShowBalloonTip(8000,"鼠标电量",reason,ToolTipIcon.Warning); }
+    }
+    // One tray icon implementation, shared by the permanent degraded mode and
+    // the temporary fallback shown while the taskbar pill cannot be drawn.
+    private void EnsureTrayIcon() {
+        if(trayIcon!=null) return;
+        trayIconLight=AppsUseLightTheme();
+        trayPercent=int.MinValue; // force the first UpdateTrayIcon to paint
+        trayIcon=new NotifyIcon { Text="鼠标电量",Visible=true };
+        var menu=new ContextMenuStrip();
+        menu.Items.Add("打开设置",null,delegate { ShowManager(); });
+        menu.Items.Add("退出工具",null,delegate { ExitThread(); });
+        trayIcon.ContextMenuStrip=menu;
+        trayIcon.DoubleClick+=delegate { ShowManager(); };
+    }
+    private void DropTrayIcon() {
+        if(trayIcon==null) return;
+        trayIcon.Visible=false;trayIcon.Dispose();trayIcon=null;
+        if(trayIconImage!=null) {trayIconImage.Dispose();trayIconImage=null;}
+        trayPercent=int.MinValue;
+    }
+    // Live reading while the pill cannot be drawn: the taskbar is gone, the
+    // injection is being retried, or Explorer is restarting. Removed again a few
+    // seconds after the pill is back, so it never becomes permanent clutter.
+    private void UpdateFallbackIcon(bool visible) {
+        long now=uptime.ElapsedMilliseconds;
+        if(native!=null && native.Available) {
+            fallbackSince=0;
+            if(trayIcon==null) return;
+            if(pillBackSince==0) pillBackSince=now;
+            else if(now-pillBackSince>=5000) { EventLog.Write("tray-fallback off"); DropTrayIcon(); }
+            return;
+        }
+        pillBackSince=0;
+        if(fallbackSince==0) fallbackSince=now;
+        if(now-fallbackSince<20000) return;
+        if(trayIcon==null) { EventLog.Write("tray-fallback on "+native.Status); EnsureTrayIcon(); }
+        UpdateTrayIcon(visible,state.Tooltip(now));
     }
     private void UpdateTrayIcon(bool visible,string text) {
         string tip=visible ? text.Replace("\n"," · ") : "鼠标电量不可用";
@@ -933,6 +990,7 @@ internal sealed class TrayContext : ApplicationContext {
     }
     protected override void ExitThreadCore() {
         closing=true; timer.Stop();
+        EventLog.Write("exit");
         if(manager!=null) manager.Close();
         base.ExitThreadCore();
     }

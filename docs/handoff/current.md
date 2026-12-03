@@ -5,12 +5,24 @@
 ## 当前正式交付
 
 - EXE：`E:\Agent任务\进行中\MouseBattery\app\MouseBattery.exe`。
-- EXE SHA256：`BA773DEDDE17A37C8FFC024C36DCC8639DC873E261025C605EAC3633EEC869AA`（2026-12-03 14:04 部署，4.5.2.0）。
+- EXE SHA256：`EE72382164C8FB354A4805CAA7BA21B90DFAB15AA02962ED5632A2776F04B053`（2026-12-03 14:18 部署，4.5.2.0）。
 - 内嵌 DLL SHA256：`1560353995263B1FF4FFEBA30FD49C4B97C15E2AB3E3718CAB7DF55DAF17AFD1`（运行时组件目录同名；2026-12-03 未改 native，故部署不需重启 Explorer）。
 - 回滚备份：`E:\Agent任务\进行中\MouseBattery\app\MouseBattery-prev-01456870.exe`（本轮首个 4.5.2.0 候选，退避门控有缺陷，仅留档）；`MouseBattery-prev-00CCE6DA.exe`（4.5.1.0，`00CCE6DA6901BFA48DEDC5CE648D3443D8ADA5408C3555859125EDB27D0E527E`）；`MouseBattery-prev-7F082EFA.exe`（事故前版本，`7F082EFA66DF5C31D43E8A05DCA48C963DC303B5B75321F12DA80332129E9D5C`）与 `prev-1FBBE38F/842F071C/94383186/414EBF86.exe`、`robust-v3.2\baseline\MouseBattery-B1705B08.exe` 均在。
 - 21:51:38 启动 PID 5428；活动设备 PRO X 2 DEX 53%、2.4G 无线、position=3（任务栏最左侧）、RawInput=on、RawInputError=（空）、Startup=True。Explorer 未重启。18:15 的 `D36F01B1…` 已被本轮覆盖（源码在 758d2f3，可重建）。
 - `Native=initialized | visible position=3 percent=53 x=275.333344 width=56 height=48 … pillWidth=52 pillHeight=28 … kind=gaming`：position 3 走 Canvas 悬浮（无暗块），读数距左端 TrafficMonitor 面板 14 DIP。
 - 本轮证据：`E:\Agent任务\进行中\MouseBattery\design-sheet\settings\settings-candidate-20261116-180958.png`（150% 真机设置窗）、`settings\sheet-S-light/dark.png`（控件状态矩阵）、`dwell-20261116-181346\now.png`（真机悬停卡）、`standalone\candidate\build-manifest.json`。
+
+## 2026-12-03 P2 三条（事件日志 / 托盘兜底 / 部署脚本）
+
+- 事件日志：新增 `data/events.log`（超 256KB 轮转为 `.1`），记录 start、taskbar-missing/back、taskbar-pid 变化、attach-ok/attach-failed（带 Win32 码与退避）、frozen、degraded、tray-fallback on/off、exit。`NativeHost.Log` 用回调注入，native 层不依赖 UI。
+- 托盘兜底：`NativeHost.Available`（attached && 任务栏存在 && 心跳新鲜）为假且持续 20s 时创建托盘图标继续显示电量；胶囊恢复 5s 后自动移除。与永久降级共用 `EnsureTrayIcon`/`DropTrayIcon`。**不弹气泡**——考试全屏时弹窗比看不到更糟，这是有意的取舍。
+- 部署脚本 `deploy.ps1`：候选哈希与内嵌 DLL 和当前部署比对（native 不同则警告需要重启 explorer）→ 优雅退出（20s 不退就中止，绝不强杀）→ 备份 `prev-<旧哈希8>` → 复制 → 校验 → 启动 → 等 `Build=` 出现（30s 不出现自动回滚并重启）→ 等 `Native=initialized`（只警告）→ 追加 `deploy-record.txt` → 回写交接文档的 EXE 哈希行并回读校验。`-WhatIf` 只预览。
+- 脚本踩的两个坑：① `Assembly.LoadFile()` 会把目标 EXE 一直映射住，随后 `Copy-Item` 报 “being used by another process”，改用 `Assembly.Load(File.ReadAllBytes())`；② 脚本必须存成 UTF-8 **带 BOM**，否则 PS 5.1 按 ANSI 读中文直接语法错，编辑后要补 BOM。
+- **复现到 13:25 那次失败的同类错误码**：`evidence/tray-fallback-p2b-20261203.log` 记录 `attach-failed error=126`（ERROR_MOD_NOT_FOUND，出自 `NativeAttach` 里 `RemoteModule(pid, kernelbase.dll)` 的模块快照），2 秒后重试 `attach-ok`。即 explorer 刚起来时模块枚举拿不到 loader 模块，是瞬时状态；旧代码正是在这里弹框退出。不能证明 13:25 那次一定是 126，但时序、代码路径与可复现性一致。
+- 验证：`test.ps1` 全绿；`evidence/tray-fallback-p2b-20261203.log` 时间线：14:18:58 杀 explorer → 14:19:19 `tray-fallback on` → 14:19:29 任务栏回来 → 14:19:31 `attach-failed error=126` → 14:19:35 `attach-ok` → 14:19:40 `tray-fallback off`，全程无窗口无弹框。
+- 未验证：托盘图标在 Win11 托盘溢出区是否可见（没钉到常显区，未做目视确认）；`deploy.ps1` 的回滚分支未真实触发（只走了正常路径与 `-WhatIf`）。
+- 后续（未做）：`RemoteModule` 依赖 kernelbase 快照正是 126 的来源，原生侧改成按名字重试解析或换注入方式，可省掉一次失败尝试。
+- 部署：由 `deploy.ps1` 自动完成（PID 19752，`Build=4.5.2.0-EE723821`）。
 
 ## 2026-12-03 P1 三条（心跳自愈 / 注入不卡界面 / 状态带版本）
 

@@ -43,8 +43,14 @@ internal sealed class NativeHost : IDisposable {
     long nextRetry;
     long staleSince;
     int retryDelay;
-    bool attached,healthStale;
+    bool attached,healthStale,taskbarMissing;
     internal bool Frozen; // heartbeat stopped long enough that the pill is dead
+    internal Action<string> Log;
+    internal bool Attached { get { return attached; } }
+    // True only while the pill is actually on screen and alive: attached, the
+    // taskbar window exists, and its heartbeat is fresh.
+    internal bool Available { get { return attached && !taskbarMissing && !healthStale; } }
+    void Note(string message) {if(Log!=null) Log(message);}
     internal string Status="等待任务栏";
     internal uint StopResult;
 
@@ -137,9 +143,13 @@ internal sealed class NativeHost : IDisposable {
         if(timer.ElapsedMilliseconds<nextCheck) return;
         nextCheck=timer.ElapsedMilliseconds+2000;
         IntPtr taskbar=FindWindow("Shell_TrayWnd",null);
-        if(taskbar==IntPtr.Zero) {Status="等待 Windows 任务栏恢复";return;}
+        if(taskbar==IntPtr.Zero) {
+            if(!taskbarMissing) {taskbarMissing=true;Note("taskbar-missing");}
+            Status="等待 Windows 任务栏恢复";return;
+        }
+        if(taskbarMissing) {taskbarMissing=false;Note("taskbar-back");}
         uint pid;GetWindowThreadProcessId(taskbar,out pid);
-        if(healthPid!=pid) {ResetHealth();healthPid=pid;attached=false;retryDelay=0;nextRetry=0;}
+        if(healthPid!=pid) {Note("taskbar-pid "+healthPid+"->"+pid);ResetHealth();healthPid=pid;attached=false;retryDelay=0;nextRetry=0;}
         uint owner;uint state=ReadHealth(out owner);
         // Harvest the background attempt instead of blocking here.
         bool done;
@@ -155,7 +165,8 @@ internal sealed class NativeHost : IDisposable {
                 nextRetry=timer.ElapsedMilliseconds+retryDelay;
                 state=ReadHealth(out owner);
                 Status="连接任务栏失败（错误 "+error+"），"+retryDelay+"ms 后重试 | "+Status;
-            } else {attached=true;explorerPid=targetPid;retryDelay=0;nextRetry=0;state=ReadHealth(out owner);}
+                Note("attach-failed error="+error+" retry="+retryDelay+"ms pid="+targetPid);
+            } else {attached=true;explorerPid=targetPid;retryDelay=0;nextRetry=0;state=ReadHealth(out owner);Note("attach-ok pid="+targetPid);}
         }
         bool busy;
         lock(gate) busy=attachInFlight;
@@ -173,6 +184,7 @@ internal sealed class NativeHost : IDisposable {
         if(attached && staleSince!=0 && timer.ElapsedMilliseconds-staleSince>=30000) {
             Frozen=true;attached=false;
             Status="任务栏胶囊心跳停止 "+((timer.ElapsedMilliseconds-staleSince)/1000)+"s | "+Status;
+            Note("frozen stale="+((timer.ElapsedMilliseconds-staleSince)/1000)+"s");
         }
         if(state==4) throw new NotSupportedException("任务栏组件初始化失败："+Status);
     }
