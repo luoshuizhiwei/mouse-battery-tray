@@ -1,7 +1,7 @@
 ﻿# 检查当前 Windows 任务栏是否仍被这个版本适配。
 # 用法：右键“使用 PowerShell 运行”，或 pwsh -File 本文件
 $ErrorActionPreference = 'Continue'
-$expected = '49D9F43E7BDBF3B1EE27F09C03317E6057DDCD8787749F945FD2D63816988A27'
+$expected = '8018ECDB6BE4C1BCA8F9E3FAC57E75447EC24D26BB71D164E4DBA18551DD5F5B'
 $dll = Join-Path $env:SystemRoot 'System32\taskbar.dll'
 $app = 'E:\Agent任务\进行中\MouseBattery\app'
 

@@ -6,6 +6,7 @@ using System.Drawing;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Security;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -13,8 +14,8 @@ using System.Windows.Forms;
 using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("鼠标电量")]
-[assembly: System.Reflection.AssemblyVersion("4.5.1.0")]
-[assembly: System.Reflection.AssemblyFileVersion("4.5.1.0")]
+[assembly: System.Reflection.AssemblyVersion("4.5.2.0")]
+[assembly: System.Reflection.AssemblyFileVersion("4.5.2.0")]
 namespace MouseBattery {
 internal static class Startup {
     const string RunKey=@"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -381,6 +382,20 @@ internal sealed class MessageWindow : Form {
     protected override void WndProc(ref Message m) { Total++; if(m.Msg==0x00FF) Raw++; if(OnMessage!=null) OnMessage(m); base.WndProc(ref m); }
 }
 internal sealed class TrayContext : ApplicationContext {
+    // Identity of the build actually running, so a status snapshot can never be
+    // read against the wrong binary again.
+    static readonly string buildId=BuildIdentity();
+    static string BuildIdentity() {
+        string version=typeof(TrayContext).Assembly.GetName().Version.ToString();
+        try {
+            using(var sha=SHA256.Create()) using(var file=File.OpenRead(Application.ExecutablePath)) {
+                string hash=BitConverter.ToString(sha.ComputeHash(file)).Replace("-","");
+                return version+"-"+hash.Substring(0,8);
+            }
+        }
+        catch(IOException) { return version; }
+        catch(UnauthorizedAccessException) { return version; }
+    }
     readonly BatterySource source=new BatterySource();
     readonly DisplayState state=new DisplayState();
     readonly Stopwatch uptime=Stopwatch.StartNew();
@@ -565,12 +580,13 @@ internal sealed class TrayContext : ApplicationContext {
         else {
             publisher.Publish(state,now,position,startupEnabled);
             try { native.Maintain(); }
-            catch(Win32Exception e) { ShowNativeError(e.Message);return; }
+            catch(Win32Exception e) { EnterDegraded("任务栏连接异常："+e.Message);return; }
             catch(NotSupportedException e) { EnterDegraded(e.Message);return; }
+            if(native.Frozen) { EnterDegraded("任务栏胶囊已停止响应（心跳停更 30 秒以上），已切到托盘显示；重启资源管理器可恢复胶囊。");return; }
         }
         string status=visible ? text : "未连接或电量暂不可用\n"+failure;
         if(manager!=null && !manager.IsDisposed) UpdateManagerDisplay(visible);
-        string diagnostic="TaskbarDataVisible="+visible+"\nPosition="+position+"\n"+status+"\nStartup="+startupEnabled+"\nReadError="+failure+"\nActiveKey="+(state.ActiveKey??"(none)")+"\nRawInput="+(rawInputOk?"on":"off")+"\nDispatcherMsgs="+dispatcher.Total+"\nDispatcherRaw="+dispatcher.Raw+"\nRawSeen="+rawSeen+"\nRawReg="+rawRegInfo+"\nDevNodesChanged="+deviceNodesChanged+"\nTokens="+state.TokenDump+"\nRawLast="+rawLast+"\nRawInputError="+rawInputError+"\nDevices="+state.Describe(now)+"\nPollInterval="+pollInterval+"\nNative="+(native!=null ? native.Status : "降级托盘（"+degradedReason+"）");
+        string diagnostic="Build="+buildId+"\nTaskbarDataVisible="+visible+"\nPosition="+position+"\n"+status+"\nStartup="+startupEnabled+"\nReadError="+failure+"\nActiveKey="+(state.ActiveKey??"(none)")+"\nRawInput="+(rawInputOk?"on":"off")+"\nDispatcherMsgs="+dispatcher.Total+"\nDispatcherRaw="+dispatcher.Raw+"\nRawSeen="+rawSeen+"\nRawReg="+rawRegInfo+"\nDevNodesChanged="+deviceNodesChanged+"\nTokens="+state.TokenDump+"\nRawLast="+rawLast+"\nRawInputError="+rawInputError+"\nDevices="+state.Describe(now)+"\nPollInterval="+pollInterval+"\nNative="+(native!=null ? native.Status : "降级托盘（"+degradedReason+"）");
         diagnostic+=Environment.NewLine+"Repaints="+readoutPaints+"/"+trackPaints;
         if(diagnostic!=lastStatus) {
             try { File.WriteAllText(statusPath,DateTimeOffset.Now.ToString("o")+"\n"+diagnostic,Encoding.UTF8); }
@@ -584,13 +600,9 @@ internal sealed class TrayContext : ApplicationContext {
         MessageBox.Show("无法写入运行状态："+message,"鼠标电量",MessageBoxButtons.OK,MessageBoxIcon.Error);
         ExitThread();
     }
-    private void ShowNativeError(string message) {
-        timer.Stop();
-        MessageBox.Show(message,"鼠标电量",MessageBoxButtons.OK,MessageBoxIcon.Error);
-        ExitThread();
-    }
-    // Fallback display for an unadapted taskbar.dll: keep reading the mouse and
-    // show the percentage as a tray icon until the taskbar module is ported.
+    // A native-side error must never take the resident process down: the
+    // taskbar link can be refused for seconds after Explorer restarts, and a
+    // modal box over whatever the user is doing is worse than a tray icon.
     private void EnterDegraded(string reason) {
         degraded=true; degradedReason=reason;
         if(native!=null) { native.Dispose(); native=null; }

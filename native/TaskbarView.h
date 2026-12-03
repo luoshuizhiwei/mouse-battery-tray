@@ -70,6 +70,28 @@ FrameHeightFn g_frameHeight=nullptr;
 DecrefFn g_decref=nullptr;
 void* g_siteVtable=nullptr;
 size_t g_elementOffset=0;
+// site→TaskbarHost field offset inside the band's site object. The static
+// profile pins 0x1E8; the pattern-based auto-adaptation takes it from
+// GetHost's own baked disp32 so the root chain always agrees with the
+// function the profile points at.
+size_t g_siteHostOffset=0x1E8;
+
+// Shape check shared by TaskbarRoot and the auto-adapt validator: a candidate
+// container holds, at g_elementOffset, an object whose vtable lives in
+// Windows.UI.Xaml.dll. Pure guarded pointer reads; safe off the UI thread.
+bool ContainerLooksValid(void* c) {
+    if(!c || !ReadableAddr(c,0x18)) return false;
+    void* u=*(void**)((BYTE*)c+g_elementOffset);
+    if(!u || !ReadableAddr(u,8)) return false;
+    uintptr_t vt=*(uintptr_t*)u;
+    if(vt<0x10000 || vt>0x7FFFFFFEFFFF) return false;
+    HMODULE mod=nullptr;
+    if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,(PCWSTR)vt,&mod)) return false;
+    wchar_t path[260];
+    if(!GetModuleFileNameW(mod,path,260)) return false;
+    wchar_t* slash=wcsrchr(path,L'\\');
+    return _wcsicmp(slash?slash+1:path,L"Windows.UI.Xaml.dll")==0;
+}
 
 struct View {
     Panel parent{nullptr}; Border host{nullptr}; TextBlock text{nullptr}; ToolTip tooltip{nullptr};
@@ -176,33 +198,20 @@ XamlRoot TaskbarRoot(HWND window) {
     if(!site) {WorkerDiag(L"tb-root-no-site");return nullptr;}
     // 9974/10011.16384: GetTaskbarHost's virtual helper returns stale offsets
     // (out[0]=TaskbarHost+0x278 read back as the scalar 3). The probe verified
-    // the real chain by shape: site+0x1E8 = the TaskbarHost object;
+    // the real chain by shape: site+siteHostOffset = the TaskbarHost object;
     // TaskbarHost+0x278 = the XamlHost container; container+0x10 = the XamlRoot
     // element whose vtable lives in Windows.UI.Xaml.dll. Read that chain
     // directly; if the offsets ever drift again, re-locate the container by
     // scanning TaskbarHost for the same shape instead of trusting one number.
-    void* taskbarHost=*(void**)((BYTE*)site+0x1E8);
+    void* taskbarHost=*(void**)((BYTE*)site+g_siteHostOffset);
     if(!taskbarHost || !ReadableAddr(taskbarHost,8)) {WorkerDiag(L"tb-root-no-th");return nullptr;}
-    auto containerLooksValid=[&](void* c)->bool {
-        if(!c || !ReadableAddr(c,0x18)) return false;
-        void* u=*(void**)((BYTE*)c+g_elementOffset);
-        if(!u || !ReadableAddr(u,8)) return false;
-        uintptr_t vt=*(uintptr_t*)u;
-        if(vt<0x10000 || vt>0x7FFFFFFEFFFF) return false;
-        HMODULE mod=nullptr;
-        if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,(PCWSTR)vt,&mod)) return false;
-        wchar_t path[260];
-        if(!GetModuleFileNameW(mod,path,260)) return false;
-        wchar_t* slash=wcsrchr(path,L'\\');
-        return _wcsicmp(slash?slash+1:path,L"Windows.UI.Xaml.dll")==0;
-    };
     void* container=*(void**)((BYTE*)taskbarHost+0x278);
-    if(!containerLooksValid(container)) {
+    if(!ContainerLooksValid(container)) {
         container=nullptr;
         for(int off=0x200;off<0x380;off+=8) {
             if(!ReadableAddr((BYTE*)taskbarHost+off,8)) continue;
             void* p=*(void**)((BYTE*)taskbarHost+off);
-            if(containerLooksValid(p)) {container=p;break;}
+            if(ContainerLooksValid(p)) {container=p;break;}
         }
         if(!container) {WorkerDiag(L"tb-root-no-container");return nullptr;}
     }

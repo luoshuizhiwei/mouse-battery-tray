@@ -61,22 +61,31 @@ void WorkerDiag(wchar_t const* step) {
 }
 
 namespace {
-// Exact local taskbar.dll profiles (SSOT). The EXE no longer verifies the
-// SHA-256 itself: NativeProbe exposes the supported set and the current
-// fingerprint to managed code. Profile rows keyed by PE TimeDateStamp.
+// Exact local taskbar.dll profiles (SSOT). The managed side gates on the
+// NativeProbeTaskbar result, not on a hash: a known build takes the static
+// row below, an unknown build falls through to the pattern-based
+// auto-adaptation (LocateProfileDynamic) and only degrades if no candidate
+// passes the runtime chain validation. Profile rows keyed by PE TimeDateStamp.
 //  - 1989904251: 26100.9711 (pre-KB5127936)
 //  - 1635664427: 26100.9818 (post-KB5127936/KB5132402, 2026-11-04)
-//  - 3222852627: 26100.9818-respawn (post-KB5132061/KB5132688, 2026-11-11;
-//    .text shifted slightly but all four target RVAs byte-identical - verified
-//    against WinSxS 9818 copy by direct diff)
-// RVAs located via MS public PDB (taskbar.pdb 8645A6F8C08FC8A18DACD4B77CF1E2EE1):
-//   FrameHeight = TaskbarHost::FrameHeight @ 0xB10A4 (element offset 0x10)
-//   Decref      = std::_Ref_count_base::_Decref    @ 0x290B0
-//   GetHost     = CTaskBand::GetTaskbarHost         @ 0x3A830 (9974/10011.16384;
-//                 was 0x1237B0 on 9818; the initial 3222852627 profile mistakenly
-//                 pointed at 0xF9C40, an unrelated r11-dependent routine, and
-//                 crashed AV at +0x23 on first dispatch)
-//   siteVtable  = CTaskBand ITaskListWndSite table @ 0x1CFA30
+//  - 3222852627: 26100.9818-respawn (post-KB5132061/KB5132688, 2026-11-11) and
+//    26100.9974/10011.16384 (2026-11-14 adaptation); the two builds shared the
+//    same triplet and RVAs
+//  - 1047610018 (0x3E7142A2): 26100.10068 (Windows update installed 2026-11-19, adapted
+//    2026-11-20). Taskbar.pdb not on msdl yet, so RVAs were re-located by
+//    pattern scan + function-body similarity against the WinSxS 9974 copy;
+//    the thunk-vtable run gained one entry, moving the site table
+//    0x1CFA30 -> 0x1D2C28 while GetHost stays ITaskListWndSite slot 4.
+//   FrameHeight = TaskbarHost::FrameHeight @ 0xAC1B4 (element offset 0x10,
+//                 was 0xB10A4 on 9818/9974)
+//   Decref      = std::_Ref_count_base::_Decref    @ 0x38170 (was 0x290B0)
+//   GetHost     = CTaskBand::GetTaskbarHost         @ 0x6A520 (was 0x3A830 on
+//                 9974, 0x1237B0 on 9818; body byte-identical modulo call
+//                 displacements and still reading site+0x1E8, so that data
+//                 offset is compiler-confirmed unchanged)
+//   siteVtable  = CTaskBand ITaskListWndSite table @ 0x1D2C28
+// History: the initial 3222852627 profile pointed GetHost at 0xF9C40, an
+// unrelated r11-dependent routine, and crashed AV at +0x23 on first dispatch.
 bool InitializeProfile(); // defined below with the profile table
 DWORD WINAPI NativeWorker(void* parameter) {
     HMODULE self=(HMODULE)parameter;
@@ -140,6 +149,176 @@ void StartInsideExplorer(DWORD owner) {
 
 
 
+// --- pattern-based auto-adaptation -------------------------------------------
+// When the hardcoded profile above does not match the running taskbar.dll,
+// relocate the injection targets with the same byte signatures that verify
+// them: the FrameHeight and GetHost prologues, the _Decref body, and the
+// data-section vtable slot that points at GetHost (the site table sits a
+// small fixed number of slots earlier, so a site candidate is slotAddress -
+// k*8). Every candidate combination must then pass a runtime chain probe -
+// the site vtable pointer must really appear in the band object and the
+// site+siteHost / host+0x278 / container shape must hold - before any global
+// is committed. On any failure the globals stay untouched and the caller
+// degrades exactly as with an unknown profile. All reads are either inside
+// the mapped image or ReadableAddr-guarded; no allocations, no WinRT calls.
+struct AutoCombo { DWORD siteVtable,host,frame,decref; BYTE elem; DWORD siteHost; };
+struct AutoScan {
+    bool tried=false;
+    DWORD stamp=0,image=0,check=0;
+    AutoCombo combos[32]; int comboCount=0;
+};
+AutoScan g_auto;
+
+static int ScanPattern(const BYTE* hay,size_t bytes,const BYTE* pat,const bool* wild,size_t len,DWORD baseRva,DWORD* outRva,int cap) {
+    int count=0;
+    if(!hay || bytes<len) return 0;
+    size_t i=0;
+    while(count<cap) {
+        if(bytes-i<len) break;
+        const BYTE* hit=(const BYTE*)memchr(hay+i,pat[0],bytes-i-len+1);
+        if(!hit) break;
+        i=(size_t)(hit-hay);
+        bool ok=true;
+        for(size_t j=1;j<len;j++) if(!wild[j] && hit[j]!=pat[j]) {ok=false;break;}
+        if(ok) outRva[count++]=baseRva+(DWORD)i;
+        i++;
+    }
+    return count;
+}
+
+// The band object lives in this process only; cross-process probes can
+// validate signatures but not the chain, so the definitive accept/reject
+// happens on the Explorer side (InitializeProfile).
+bool ValidateRootChain() {
+    HWND window=FindWindowW(L"Shell_TrayWnd",nullptr);
+    if(!window) return false;
+    DWORD pid=0; GetWindowThreadProcessId(window,&pid);
+    if(pid!=GetCurrentProcessId()) return false;
+    HWND bandWindow=(HWND)GetPropW(window,L"TaskbandHWND");
+    if(!bandWindow) return false;
+    auto band=(void**)GetWindowLongPtrW(bandWindow,0);
+    if(!band) return false;
+    void** site=nullptr;
+    for(int i=0;i<=20;i++) if(band[i]==g_siteVtable) {site=band+i;break;}
+    if(!site) return false;
+    void* taskbarHost=*(void**)((BYTE*)site+g_siteHostOffset);
+    if(!taskbarHost || !ReadableAddr(taskbarHost,8)) return false;
+    void* container=*(void**)((BYTE*)taskbarHost+0x278);
+    if(ContainerLooksValid(container)) return true;
+    for(int off=0x200;off<0x380;off+=8) {
+        if(!ReadableAddr((BYTE*)taskbarHost+off,8)) continue;
+        if(ContainerLooksValid(*(void**)((BYTE*)taskbarHost+off))) return true;
+    }
+    return false;
+}
+
+void ScanAutoProfile(BYTE* base,DWORD stamp,DWORD image,DWORD check) {
+    g_auto.stamp=stamp; g_auto.image=image; g_auto.check=check; g_auto.comboCount=0;
+    auto dos=(IMAGE_DOS_HEADER*)base;
+    auto nt=(IMAGE_NT_HEADERS64*)(base+dos->e_lfanew);
+    auto sec=IMAGE_FIRST_SECTION(nt);
+    DWORD textRva=0,textSize=0;
+    DWORD dataRva[8],dataSize[8]; int dataCount=0;
+    for(unsigned i=0;i<nt->FileHeader.NumberOfSections;i++,sec++) {
+        if(sec->SizeOfRawData==0) continue;
+        char name[9]; memcpy(name,sec->Name,8); name[8]=0;
+        if(memcmp(name,".text",6)==0) {textRva=sec->VirtualAddress;textSize=sec->Misc.VirtualSize;continue;}
+        if(memcmp(name,".reloc",7)==0||memcmp(name,".pdata",7)==0||memcmp(name,".rsrc",6)==0||memcmp(name,".idata",7)==0||memcmp(name,".edata",7)==0) continue;
+        if(dataCount<8 && sec->Misc.VirtualSize>=48) {dataRva[dataCount]=sec->VirtualAddress;dataSize[dataCount]=sec->Misc.VirtualSize;dataCount++;}
+    }
+    if(!textRva || !dataCount) return;
+    if(textRva>image || textRva+textSize>image) textSize=image-textRva;
+    for(int d=0;d<dataCount;d++) if(dataRva[d]+dataSize[d]>image) dataSize[d]=image-dataRva[d];
+    const BYTE* text=base+textRva;
+    auto inText=[&](uint64_t p)->bool {
+        if(p<(uintptr_t)base) return false;
+        DWORD rva=(DWORD)(p-(uintptr_t)base);
+        return rva>=textRva && rva<textRva+textSize;
+    };
+
+    // FrameHeight: sub rsp,N; add rcx,M; cmp [rcx],0; je - element offset at code[7]
+    static const BYTE kFramePat[]={0x48,0x83,0xEC,0x00,0x48,0x83,0xC1,0x00,0x48,0x83,0x39,0x00,0x74};
+    static const bool kFrameWild[]={false,false,false,true,false,false,false,true,false,false,false,false,false};
+    DWORD frameHits[16]; int frameCount=ScanPattern(text,textSize,kFramePat,kFrameWild,sizeof(kFramePat),textRva,frameHits,16);
+    // _Decref: push rbx; sub rsp,20; mov rbx,rcx; or eax,-1; lock xadd [rcx+8],eax; cmp eax,1
+    static const BYTE kDecrefPat[]={0x40,0x53,0x48,0x83,0xEC,0x20,0x48,0x8B,0xD9,0x83,0xC8,0xFF,0xF0,0x0F,0xC1,0x41,0x08,0x83,0xF8,0x01};
+    static const bool kNoWild[20]={false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false};
+    DWORD decrefHits[16]; int decrefCount=ScanPattern(text,textSize,kDecrefPat,kNoWild,sizeof(kDecrefPat),textRva,decrefHits,16);
+    // GetHost: push rbx; sub rsp,20; mov rcx,[rcx+disp32] - the disp32 is the
+    // site→TaskbarHost field offset, baked in by the compiler
+    static const BYTE kHostPat[]={0x40,0x53,0x48,0x83,0xEC,0x20,0x48,0x8B,0x89,0x00,0x00,0x00,0x00};
+    static const bool kHostWild[]={false,false,false,false,false,false,false,false,false,true,true,true,true};
+    DWORD hostHits[16]; int hostCount=ScanPattern(text,textSize,kHostPat,kHostWild,sizeof(kHostPat),textRva,hostHits,16);
+    struct { DWORD rva,siteHost; } hosts[16]; int validHosts=0;
+    for(int h=0;h<hostCount;h++) {
+        DWORD disp=(DWORD)*(const int32_t*)(text+(hostHits[h]-textRva)+9);
+        if(disp>=0x08 && disp<=0x800) hosts[validHosts++]={hostHits[h],disp};
+    }
+    if(!frameCount || !decrefCount || !validHosts) return;
+
+    for(int f=0;f<frameCount && g_auto.comboCount<32;f++) {
+        BYTE elem=*(const BYTE*)(text+(frameHits[f]-textRva)+7);
+        if(elem>0x7F) continue;
+        for(int h=0;h<validHosts && g_auto.comboCount<32;h++) {
+            uint64_t target=(uint64_t)(base+hosts[h].rva);
+            for(int d=0;d<dataCount && g_auto.comboCount<32;d++) {
+                const uint64_t* p=(const uint64_t*)(base+dataRva[d]);
+                size_t n=dataSize[d]/8;
+                for(size_t q=1;q+1<n && g_auto.comboCount<32;q++) {
+                    if(p[q]!=target) continue;
+                    DWORD slotRva=dataRva[d]+(DWORD)(q*8);
+                    static const int kTry[5]={4,3,5,2,6};
+                    for(int ki=0;ki<5 && g_auto.comboCount<32;ki++) {
+                        DWORD k=(DWORD)kTry[ki];
+                        if(slotRva<k*8) continue;
+                        DWORD siteRva=slotRva-8*k;
+                        // a plausible interface table: slot0 and the entries
+                        // adjacent to GetHost are all .text function pointers
+                        if(!inText(*(const uint64_t*)(base+siteRva))) continue;
+                        if(!inText(*(const uint64_t*)(base+slotRva-8))) continue;
+                        if(!inText(*(const uint64_t*)(base+slotRva+8))) continue;
+                        g_auto.combos[g_auto.comboCount++]={siteRva,hosts[h].rva,frameHits[f],decrefHits[0],elem,hosts[h].siteHost};
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Cached per-triplet. With apply=false the scan only reports signature-level
+// candidates (the managed probe uses this to decide whether injection is
+// worth attempting); with apply=true each combination must pass
+// ValidateRootChain inside Explorer before its globals are kept.
+bool LocateProfileDynamic(BYTE* base,DWORD stamp,DWORD image,DWORD check,bool apply) {
+    if(!g_auto.tried || g_auto.stamp!=stamp || g_auto.image!=image || g_auto.check!=check) {
+        g_auto.tried=true;
+        ScanAutoProfile(base,stamp,image,check);
+    }
+    if(g_auto.comboCount==0) {
+        if(apply) WorkerDiag(L"auto-adapt-fail no-combos");
+        return false;
+    }
+    if(!apply) return true;
+    for(int i=0;i<g_auto.comboCount;i++) {
+        const AutoCombo& c=g_auto.combos[i];
+        g_siteVtable=base+c.siteVtable;
+        g_getHost=(GetHostFn)(base+c.host);
+        g_frameHeight=(FrameHeightFn)(base+c.frame);
+        g_decref=(DecrefFn)(base+c.decref);
+        g_elementOffset=c.elem;
+        g_siteHostOffset=c.siteHost;
+        if(ValidateRootChain()) {
+            wchar_t line[192];
+            _snwprintf_s(line,192,_TRUNCATE,L"auto-adapt-ok sv=%X gh=%X fh=%X dc=%X elem=%X sh=%X",c.siteVtable,c.host,c.frame,c.decref,c.elem,c.siteHost);
+            WorkerDiag(line);
+            return true;
+        }
+        g_siteVtable=nullptr;g_getHost=nullptr;g_frameHeight=nullptr;g_decref=nullptr;g_elementOffset=0;g_siteHostOffset=0x1E8;
+    }
+    WorkerDiag(L"auto-adapt-fail chain-rejected");
+    return false;
+}
+
 // Pure profile check: NO health writes, NO global side effects. Safe to call
 // from the EXE-side probe and from the Explorer-side initializer alike.
 bool CheckProfile(bool apply,DWORD* stampOut,DWORD* imageOut,DWORD* checkOut) {
@@ -148,12 +327,13 @@ bool CheckProfile(bool apply,DWORD* stampOut,DWORD* imageOut,DWORD* checkOut) {
     auto dos=(IMAGE_DOS_HEADER*)base;
     auto nt=(IMAGE_NT_HEADERS64*)(base+dos->e_lfanew);
     DWORD stamp=nt->FileHeader.TimeDateStamp,image=nt->OptionalHeader.SizeOfImage,check=nt->OptionalHeader.CheckSum;
-    bool match=(stamp==3222852627 && image==3252224 && check==3317530);
+    bool match=(stamp==1047610018 && image==3276800 && check==3363986);
     if(match && apply) {
-        g_siteVtable=base+1899056;
-        g_getHost=(GetHostFn)(base+239664);
-        g_frameHeight=(FrameHeightFn)(base+725156);
-        g_decref=(DecrefFn)(base+168112);
+        g_siteVtable=base+1911848;
+        g_getHost=(GetHostFn)(base+435488);
+        g_frameHeight=(FrameHeightFn)(base+704948);
+        g_decref=(DecrefFn)(base+229744);
+        g_siteHostOffset=0x1E8;
         auto code=(BYTE const*)g_frameHeight;
         if(code[0]!=0x48 || code[1]!=0x83 || code[2]!=0xEC || code[4]!=0x48 || code[5]!=0x83 || code[6]!=0xC1 || code[7]>0x7F) match=false;
         else g_elementOffset=code[7];
@@ -163,6 +343,7 @@ bool CheckProfile(bool apply,DWORD* stampOut,DWORD* imageOut,DWORD* checkOut) {
         auto host=(BYTE const*)g_getHost;
         if(host[0]!=0x40 || host[1]!=0x53 || host[2]!=0x48 || host[3]!=0x83 || host[4]!=0xEC || host[5]!=0x20 || host[6]!=0x48 || host[7]!=0x8B || host[8]!=0x89) match=false;
     }
+    if(!match) match=LocateProfileDynamic(base,stamp,image,check,apply);
     FreeLibrary((HMODULE)base);
     if(stampOut)*stampOut=stamp;
     if(imageOut)*imageOut=image;
@@ -170,8 +351,13 @@ bool CheckProfile(bool apply,DWORD* stampOut,DWORD* imageOut,DWORD* checkOut) {
     return match;
 }
 bool InitializeProfile() {
-    bool ok=CheckProfile(true,nullptr,nullptr,nullptr);
-    if(!ok) SetHealth(L"InitState",L"unsupported taskbar.dll profile");
+    DWORD stamp=0,image=0,check=0;
+    bool ok=CheckProfile(true,&stamp,&image,&check);
+    if(!ok) {
+        wchar_t message[192];
+        _snwprintf_s(message,192,_TRUNCATE,L"unsupported taskbar.dll profile %08X-%08X-%08X",stamp,image,check);
+        SetHealth(L"InitState",message);
+    }
     return ok;
 }
 
@@ -184,6 +370,34 @@ extern "C" __declspec(dllexport) DWORD WINAPI NativeProbeTaskbar(wchar_t* finger
         _snwprintf_s(fingerprintBuffer,bufferChars,_TRUNCATE,L"%08X-%08X-%08X",stamp,image,check);
     }
     return ERROR_NOT_SUPPORTED;
+}
+
+// Diagnostic export: runs the dynamic scan outside Explorer (the chain probe
+// is unavailable there) and dumps every signature-level candidate so an
+// offline harness can assert the known-correct set is rediscovered. Never
+// called in production.
+extern "C" __declspec(dllexport) DWORD WINAPI NativeAutoAdaptTest(wchar_t* buffer,DWORD bufferChars) {
+    auto base=(BYTE*)LoadLibraryExW(L"taskbar.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if(!base) return GetLastError();
+    auto dos=(IMAGE_DOS_HEADER*)base;
+    auto nt=(IMAGE_NT_HEADERS64*)(base+dos->e_lfanew);
+    DWORD stamp=nt->FileHeader.TimeDateStamp,image=nt->OptionalHeader.SizeOfImage,check=nt->OptionalHeader.CheckSum;
+    bool ok=LocateProfileDynamic(base,stamp,image,check,false);
+    FreeLibrary((HMODULE)base);
+    if(!ok) return ERROR_NOT_SUPPORTED;
+    if(buffer && bufferChars>=256) {
+        size_t pos=0;
+        for(int i=0;i<g_auto.comboCount;i++) {
+            const AutoCombo& c=g_auto.combos[i];
+            wchar_t piece[128];
+            int n=_snwprintf_s(piece,128,_TRUNCATE,L"sv=%X gh=%X fh=%X dc=%X elem=%X sh=%X; ",c.siteVtable,c.host,c.frame,c.decref,c.elem,c.siteHost);
+            if(n<=0 || pos+(size_t)n>=bufferChars) break;
+            memcpy(buffer+pos,piece,(size_t)n*sizeof(wchar_t));
+            pos+=(size_t)n;
+        }
+        buffer[pos]=0;
+    }
+    return ERROR_SUCCESS;
 }
 extern "C" __declspec(dllexport) DWORD WINAPI NativeStart(void* parameter) {
     DWORD owner=(DWORD)(uintptr_t)parameter;

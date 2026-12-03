@@ -11,10 +11,10 @@ using System.Threading;
 
 namespace MouseBattery {
 internal sealed class NativeHost : IDisposable {
-    const string TaskbarSha256="49D9F43E7BDBF3B1EE27F09C03317E6057DDCD8787749F945FD2D63816988A27";
     const string HealthMap=@"Local\MouseBatteryTaskbar.NativeHealth.v3";
     [UnmanagedFunctionPointer(CallingConvention.Winapi)] delegate uint AttachFunction(uint owner);
     [UnmanagedFunctionPointer(CallingConvention.Winapi)] delegate uint DetachFunction();
+    [UnmanagedFunctionPointer(CallingConvention.Winapi)] delegate uint ProbeFunction(System.Text.StringBuilder fingerprint,uint chars);
     [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)] static extern IntPtr LoadLibraryEx(string path,IntPtr file,uint flags);
     [DllImport("kernel32.dll",CharSet=CharSet.Ansi,SetLastError=true)] static extern IntPtr GetProcAddress(IntPtr module,string name);
     [DllImport("kernel32.dll")] static extern bool FreeLibrary(IntPtr module);
@@ -26,20 +26,32 @@ internal sealed class NativeHost : IDisposable {
     readonly AttachFunction attach;
     readonly DetachFunction detach;
     readonly Stopwatch timer=Stopwatch.StartNew();
+    // NativeAttach blocks up to 2x10s waiting for remote threads inside
+    // Explorer. Running it here keeps a retry from freezing the tray menu, the
+    // settings window and the status writer on the UI thread.
+    readonly object gate=new object();
+    readonly EventWaitHandle attachSignal=new EventWaitHandle(false,EventResetMode.AutoReset);
+    Thread attachThread;
+    volatile bool stopping;
+    bool attachInFlight,attachFinished;
+    uint attachError,attachTargetPid;
     MemoryMappedFile mapping;
     MemoryMappedViewAccessor view;
     uint explorerPid;
+    uint healthPid; // taskbar owner the cached health view belongs to
     long nextCheck;
-    bool attached;
+    long nextRetry;
+    long staleSince;
+    int retryDelay;
+    bool attached,healthStale;
+    internal bool Frozen; // heartbeat stopped long enough that the pill is dead
     internal string Status="等待任务栏";
     internal uint StopResult;
 
     internal NativeHost() {
         string taskbar=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),"taskbar.dll");
-        using(var sha=SHA256.Create()) using(var file=File.OpenRead(taskbar)) {
-            string hash=BitConverter.ToString(sha.ComputeHash(file)).Replace("-","");
-            if(hash!=TaskbarSha256) throw new NotSupportedException("当前 Windows 任务栏版本尚未适配。程序未修改任务栏；请保留系统版本和此指纹以便适配："+hash);
-        }
+        string hash;
+        using(var sha=SHA256.Create()) using(var file=File.OpenRead(taskbar)) hash=BitConverter.ToString(sha.ComputeHash(file)).Replace("-","");
         byte[] bytes;
         using(var resource=Assembly.GetExecutingAssembly().GetManifestResourceStream("MouseBattery.Native.dll"))
         using(var buffer=new MemoryStream()) {resource.CopyTo(buffer);bytes=buffer.ToArray();}
@@ -56,10 +68,36 @@ internal sealed class NativeHost : IDisposable {
         dllPath=path;
         library=LoadLibraryEx(path,IntPtr.Zero,0x100|0x800);
         if(library==IntPtr.Zero) throw new Win32Exception();
+        // Support gate lives in the native probe now: a known profile answers
+        // from the static table, an unknown build runs the pattern-based
+        // auto-adaptation scan, and only a double miss reports unsupported.
+        IntPtr probePtr=GetProcAddress(library,"NativeProbeTaskbar");
+        if(probePtr==IntPtr.Zero) {FreeLibrary(library);throw new EntryPointNotFoundException("Native probe entry point unavailable");}
+        var probe=(ProbeFunction)Marshal.GetDelegateForFunctionPointer(probePtr,typeof(ProbeFunction));
+        var fingerprint=new System.Text.StringBuilder(64);
+        if(probe(fingerprint,64)!=0) throw new NotSupportedException("当前 Windows 任务栏版本尚未适配（自动适配未命中）。程序未修改任务栏；请保留系统版本和此指纹以便适配："+hash+"（探测指纹 "+fingerprint.ToString()+"）");
         IntPtr start=GetProcAddress(library,"NativeAttach"), stop=GetProcAddress(library,"NativeDetach");
         if(start==IntPtr.Zero || stop==IntPtr.Zero) {FreeLibrary(library);throw new EntryPointNotFoundException("Native component entry points unavailable");}
         attach=(AttachFunction)Marshal.GetDelegateForFunctionPointer(start,typeof(AttachFunction));
         detach=(DetachFunction)Marshal.GetDelegateForFunctionPointer(stop,typeof(DetachFunction));
+        attachThread=new Thread(AttachLoop);
+        attachThread.IsBackground=true;
+        attachThread.Name="MouseBattery native attach";
+        attachThread.Start();
+    }
+
+    // Single owner of the injection call: one thread, one call at a time.
+    private void AttachLoop() {
+        while(true) {
+            if(!attachSignal.WaitOne(200)) {if(stopping) break;continue;}
+            uint pid;
+            lock(gate) {if(stopping) break;attachInFlight=true;pid=attachTargetPid;}
+            IntPtr pin=LoadLibraryEx(dllPath,IntPtr.Zero,0x100|0x800); // +1 ref: guarantee mapped during the call
+            uint error;
+            try { error=attach((uint)Process.GetCurrentProcess().Id); }
+            finally { if(pin!=IntPtr.Zero) FreeLibrary(pin); }
+            lock(gate) {attachError=error;attachTargetPid=pid;attachFinished=true;attachInFlight=false;}
+        }
     }
 
     private uint ReadHealth(out uint owner) {
@@ -80,8 +118,19 @@ internal sealed class NativeHost : IDisposable {
         if(magic!=0x3348424D) {Status="等待任务栏组件初始化";return 0;}
         owner=pid;
         Status=Encoding.Unicode.GetString(init).Split('\0')[0]+" | "+Encoding.Unicode.GetString(layout).Split('\0')[0];
-        if(state==2 && GetTickCount64()-tick>10000) Status="任务栏组件未响应 | "+Status;
+        healthStale=state==2 && GetTickCount64()-tick>10000;
+        if(healthStale) Status="任务栏组件未响应 | "+Status;
         return state;
+    }
+
+    // The health mapping is a session-wide named object, so a view opened
+    // against a previous Explorer keeps returning that process's last values
+    // after Explorer restarts. Drop it whenever the taskbar window changes
+    // hands, otherwise the next read reports a dead worker as "未响应".
+    private void ResetHealth() {
+        if(view!=null) view.Dispose();
+        if(mapping!=null) mapping.Dispose();
+        view=null;mapping=null;
     }
 
     internal void Maintain() {
@@ -90,20 +139,49 @@ internal sealed class NativeHost : IDisposable {
         IntPtr taskbar=FindWindow("Shell_TrayWnd",null);
         if(taskbar==IntPtr.Zero) {Status="等待 Windows 任务栏恢复";return;}
         uint pid;GetWindowThreadProcessId(taskbar,out pid);
+        if(healthPid!=pid) {ResetHealth();healthPid=pid;attached=false;retryDelay=0;nextRetry=0;}
         uint owner;uint state=ReadHealth(out owner);
-        if(!attached || explorerPid!=pid || state==3 || (owner!=0 && owner!=(uint)Process.GetCurrentProcess().Id)) {
-            IntPtr pin=LoadLibraryEx(dllPath,IntPtr.Zero,0x100|0x800); // +1 ref: guarantee mapped during the call
-            uint error;
-            try { error=attach((uint)Process.GetCurrentProcess().Id); }
-            finally { if(pin!=IntPtr.Zero) FreeLibrary(pin); }
-            if(error!=0) {ReadHealth(out owner);throw new Win32Exception((int)error,"无法连接 Windows 任务栏："+Status);}
-            attached=true;explorerPid=pid;
-            state=ReadHealth(out owner);
+        // Harvest the background attempt instead of blocking here.
+        bool done;
+        uint error=0,targetPid=0;
+        lock(gate) {done=attachFinished;if(done) {error=attachError;targetPid=attachTargetPid;attachFinished=false;}}
+        if(done) {
+            if(error!=0) {
+                // A freshly restarted shell (Explorer crash, kiosk/exam clients
+                // that recycle the taskbar) refuses the injection for a few
+                // seconds. That is transient, not a failure of the tool.
+                attached=false;
+                retryDelay=retryDelay==0 ? 2000 : Math.Min(retryDelay*2,30000);
+                nextRetry=timer.ElapsedMilliseconds+retryDelay;
+                state=ReadHealth(out owner);
+                Status="连接任务栏失败（错误 "+error+"），"+retryDelay+"ms 后重试 | "+Status;
+            } else {attached=true;explorerPid=targetPid;retryDelay=0;nextRetry=0;state=ReadHealth(out owner);}
+        }
+        bool busy;
+        lock(gate) busy=attachInFlight;
+        bool need=!attached || explorerPid!=pid || state==3;
+        if(need && !busy && timer.ElapsedMilliseconds>=nextRetry) {
+            lock(gate) {attachTargetPid=pid;attachFinished=false;attachInFlight=true;}
+            attachSignal.Set();
+        }
+        // Liveness watchdog: the native worker rewrites its heartbeat every
+        // 500ms, so a frozen tick means the injected worker is stuck or gone
+        // while the taskbar process is still alive. The pill would keep showing
+        // a stale percentage, so give up on it instead of pretending.
+        if(state==2 && healthStale) {if(staleSince==0) staleSince=timer.ElapsedMilliseconds;}
+        else staleSince=0;
+        if(attached && staleSince!=0 && timer.ElapsedMilliseconds-staleSince>=30000) {
+            Frozen=true;attached=false;
+            Status="任务栏胶囊心跳停止 "+((timer.ElapsedMilliseconds-staleSince)/1000)+"s | "+Status;
         }
         if(state==4) throw new NotSupportedException("任务栏组件初始化失败："+Status);
     }
 
     public void Dispose() {
+        lock(gate) stopping=true;
+        attachSignal.Set();
+        bool stopped=true;
+        if(attachThread!=null) {stopped=attachThread.Join(25000);attachThread=null;}
         if(attached) {
             IntPtr pin=LoadLibraryEx(dllPath,IntPtr.Zero,0x100|0x800);
             try { StopResult=detach(); } finally { if(pin!=IntPtr.Zero) FreeLibrary(pin); }
@@ -116,7 +194,10 @@ internal sealed class NativeHost : IDisposable {
         // The lifecycle record is auxiliary; a locked data directory must not break teardown.
         catch(IOException) { } catch(UnauthorizedAccessException) { }
         if(view!=null) view.Dispose();if(mapping!=null) mapping.Dispose();
-        FreeLibrary(library);
+        attachSignal.Close();
+        // A still-running injection call owns this module: the process is on its
+        // way out, so leaking one reference beats unmapping code under it.
+        if(stopped) FreeLibrary(library);
     }
 }
 }

@@ -1,16 +1,45 @@
 # 鼠标电量工具 — 当前交接
 
-更新：2026-11-16。本轮按 unslop 走查修复用户截图指出的设置窗与悬停卡缺陷（Catppuccin 契约内的精修，非改品牌），已晋升正式版；17:25 又修复造成 0xC0000374 崩溃的 Raw Input 分配回滚，并补齐高 DPI 下头部标记/开关尺寸与单鼠标卡片留白；21:5x 修复「任务栏最左侧」把左端刷成黑块的布局缺陷。历史轮次见各 dated 交接与 [track-flicker](2026-11-06-track-flicker.md)、[soft-colors](2026-11-06-soft-colors.md)、[settings-redesign](2026-11-06-settings-redesign.md)。
+更新：2026-12-03。本轮修复「国考云退出后 Explorer 重启 → 工具弹框并退出」（见下节）；2026-11-16 那一轮按 unslop 走查修复用户截图指出的设置窗与悬停卡缺陷（Catppuccin 契约内的精修，非改品牌），已晋升正式版；17:25 又修复造成 0xC0000374 崩溃的 Raw Input 分配回滚，并补齐高 DPI 下头部标记/开关尺寸与单鼠标卡片留白；21:5x 修复「任务栏最左侧」把左端刷成黑块的布局缺陷。历史轮次见各 dated 交接与 [track-flicker](2026-11-06-track-flicker.md)、[soft-colors](2026-11-06-soft-colors.md)、[settings-redesign](2026-11-06-settings-redesign.md)。
 
 ## 当前正式交付
 
 - EXE：`E:\Agent任务\进行中\MouseBattery\app\MouseBattery.exe`。
-- EXE SHA256：`968DE28023DA62979411CD67A5AC9BD90B73377971EA8184AC312F0AB8551F6D`。
-- 内嵌 DLL SHA256：`4EA5227983BC1E66D04C3A36EF2A814BA81780971AA31E8E9810B494424164B2`（运行时组件目录同名）。
-- 回滚备份：`E:\Agent任务\进行中\MouseBattery\robust-v3.2\baseline\MouseBattery-B1705B08.exe`（旧 EXE 全哈希 `B1705B083D7AEA847BC8A07AEDFCCF3DBADA2A0CF1FF2B43DD939271BF611158`）；更早一轮备份 `MouseBattery-60E6D4FA.exe` 仍在。
+- EXE SHA256：`BA773DEDDE17A37C8FFC024C36DCC8639DC873E261025C605EAC3633EEC869AA`（2026-12-03 14:04 部署，4.5.2.0）。
+- 内嵌 DLL SHA256：`1560353995263B1FF4FFEBA30FD49C4B97C15E2AB3E3718CAB7DF55DAF17AFD1`（运行时组件目录同名；2026-12-03 未改 native，故部署不需重启 Explorer）。
+- 回滚备份：`E:\Agent任务\进行中\MouseBattery\app\MouseBattery-prev-01456870.exe`（本轮首个 4.5.2.0 候选，退避门控有缺陷，仅留档）；`MouseBattery-prev-00CCE6DA.exe`（4.5.1.0，`00CCE6DA6901BFA48DEDC5CE648D3443D8ADA5408C3555859125EDB27D0E527E`）；`MouseBattery-prev-7F082EFA.exe`（事故前版本，`7F082EFA66DF5C31D43E8A05DCA48C963DC303B5B75321F12DA80332129E9D5C`）与 `prev-1FBBE38F/842F071C/94383186/414EBF86.exe`、`robust-v3.2\baseline\MouseBattery-B1705B08.exe` 均在。
 - 21:51:38 启动 PID 5428；活动设备 PRO X 2 DEX 53%、2.4G 无线、position=3（任务栏最左侧）、RawInput=on、RawInputError=（空）、Startup=True。Explorer 未重启。18:15 的 `D36F01B1…` 已被本轮覆盖（源码在 758d2f3，可重建）。
 - `Native=initialized | visible position=3 percent=53 x=275.333344 width=56 height=48 … pillWidth=52 pillHeight=28 … kind=gaming`：position 3 走 Canvas 悬浮（无暗块），读数距左端 TrafficMonitor 面板 14 DIP。
 - 本轮证据：`E:\Agent任务\进行中\MouseBattery\design-sheet\settings\settings-candidate-20261116-180958.png`（150% 真机设置窗）、`settings\sheet-S-light/dark.png`（控件状态矩阵）、`dwell-20261116-181346\now.png`（真机悬停卡）、`standalone\candidate\build-manifest.json`。
+
+## 2026-12-03 P1 三条（心跳自愈 / 注入不卡界面 / 状态带版本）
+
+- 版本 4.5.1.0 → **4.5.2.0**；内嵌 DLL 仍 `1560353995…`（未改 native，部署不需重启 Explorer）。
+- 心跳冻结自愈：`ReadHealth` 暴露 `healthStale`（state=2 且 tick 停更 >10s）；`Maintain` 持续 30s 后置 `Frozen=true` 且 `attached=false`，`Program` 见 `Frozen` 走 `EnterDegraded`（托盘继续显示电量 + 气泡「重启资源管理器可恢复胶囊」）。依据：原生 worker 每 500ms 重写心跳（`NativeWorker` 的 `WaitForMultipleObjects(...,500)` 循环），停更即 worker 卡死或进程已死，而胶囊会继续显示旧百分比；11-05 深审「健康恢复」一行列的就是这个缺口。
+- 注入移出 UI 线程：新增 `AttachLoop` 单线程 + `attachSignal`/`gate` 状态机；`Maintain` 只投递请求并收割结果，不再在 WinForms 定时器线程上执行 `NativeAttach`（原生内部两处 10s 等待）。`Dispose` 先停线程再 detach；线程 25s 内未结束则跳过 `FreeLibrary`（进程即将退出，宁可漏一个引用也不在运行中的代码上卸载）。
+- 状态带版本：`status.txt` 首行新增 `Build=<AssemblyVersion>-<EXE SHA256 前8位>`，本轮实测 `Build=4.5.2.0-BA773DED`。
+- 验证：`test.ps1` 全绿（48 逻辑 + 18 IPC + 9 恢复 + canary 3/3）；`evidence/explorer-restart-p1-20261203.log`：杀 explorer 后 20s 无外壳期间工具存活、无弹框，explorer 拉起后 **1.0 秒** 内恢复；`evidence/explorer-restart-p1b-20261203.log`（最终构建）：14:05:10.8 `等待 Windows 任务栏恢复` → 14:05:13.0 `等待任务栏组件` → 14:05:15.2 `initialized … state=1`，全程无窗口无弹框；随后 2 分钟无 `Frozen` 误判。
+- 退避门控修正：`healthPid` 单独记录健康视图属于哪个任务栏进程，只有真正换手才清空退避；否则每 tick 都会把 `nextRetry` 归零，退避形同虚设（首个 4.5.2.0 候选 `01456870` 就是这个问题，已留档不部署）。
+- 未验证：注入失败时的界面响应性（需要人为让 attach 失败的夹具，本轮未做）；`Frozen` 分支本身未现场触发（没有制造卡死 worker 的手段）。
+- 部署：`--exit` → 备份 `app\MouseBattery-prev-01456870.exe` → 复制 → SHA256 `BA773DED…` 校验 → `--background`（PID 30236）。
+- 改动文件：`src/NativeHost.cs`、`src/Program.cs`。
+
+## 2026-12-03 Explorer 重启后弹框退出（把可恢复的重连失败当成致命错误）
+
+- 现象（用户截图）：用国考云考试客户端、退出后任务栏胶囊消失，弹出「鼠标电量 / 无法连接 Windows 任务栏：任务栏组件未响应 | initialized | visible position=0 percent=73 …」，点「确定」后进程退出。
+- 证据链：`explorer.exe` 13:24:58 重启（新 PID 3176，旧 PID 消失）；`data/status.txt` 13:25:00 写 `Native=等待 Windows 任务栏恢复`（那一刻 `FindWindow("Shell_TrayWnd")` 返回 0）；`data/native-lifecycle.txt` 13:25:08 写 `DetachResult=0`（attached=false，进程已退出）。即考试客户端退出时回收了外壳，工具在任务栏刚回来的几秒内重连失败，把可恢复条件当成了致命错误。
+- 两个缺陷：
+  1. `NativeHost.Maintain()` 在 `attach` 返回非 0 时 `throw new Win32Exception`，`Program.ShowNativeError` 直接 `MessageBox + ExitThread` → 弹框并自杀；重连只在 `explorerPid!=pid` 那一次触发，失败后没有下一次机会。
+  2. 健康映射是会话级命名对象，`view` 打开后永不释放：Explorer 换手后仍读旧进程的最后一次快照，于是把「已死的 worker」报成「任务栏组件未响应」，真实错误码也没进消息。
+- 修复（仅托管层，内嵌 native DLL 未变，**部署不需要重启 Explorer**）：
+  - `Maintain()`：attach 失败改为 `attached=false` + 退避重试（2s→4s→8s→16s→30s 封顶），状态写成 `连接任务栏失败（错误 N），Xms 后重试 | <细节>`，绝不抛异常退出；成功时清空退避。
+  - 新增 `ResetHealth()`：`explorerPid` 变化时释放 mapping/view 并重开，读到的是当前 Explorer 的实时状态。
+  - `Program.RefreshDisplay()`：`Win32Exception` 改走 `EnterDegraded`（托盘图标继续显示电量 + 气泡说明），删除 `ShowNativeError` 的「弹框 + ExitThread」路径。
+- 验证（本机实测两次）：`evidence/explorer-restart-20261203.log`（taskkill 后 20s 没有 explorer，工具全程存活、无窗口无弹框；explorer 拉起后 2s 内 `Native=initialized … state=1`）；`evidence/explorer-restart-fast-20261203.log`（杀 explorer 后 1s 立刻拉起＝事故时序：13:38:14.9 读到 `initialized |`，13:38:17.1 恢复 `visible position=0 percent=73 … state=1`）；`evidence/pill-crop-20261203-1342.png` 为任务栏实拍，胶囊显示 `73%`。
+- 未验证：13:25 那次 attach 的具体 Win32 错误码（旧版消息不带码）。两次复现里 explorer 重启后首次注入都成功，失败分支未被现场触发；新版本已把错误码写进状态行，复发可直接定位。
+- 回归：`test.ps1` 全绿（48 逻辑 + 18 IPC + 9 恢复 + Raw Input canary 3/3）。
+- 部署：`--exit` 优雅退出 → 备份 `app\MouseBattery-prev-7F082EFA.exe` → 复制新 EXE → SHA256 校验 `00CCE6DA…` → `--background` 启动（PID 47444）。内嵌 DLL 仍为 `1560353995…`，与旧版逐字节一致。
+- 改动文件：`src/NativeHost.cs`、`src/Program.cs`（均未提交；工作树另有 11-20 起的 native 自动适配改动同样未提交）。
 
 ## 2026-11-16 圈出缺陷二次精修（任务栏示意图与轨内刻度）
 
