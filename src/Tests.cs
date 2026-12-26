@@ -5,6 +5,12 @@ using MouseBattery;
 internal static class Tests {
     static int count;
     static void Check(bool valid,string name) { if(!valid) throw new Exception("FAIL: "+name); count++; Console.WriteLine("PASS: "+name); }
+    static int HistoryDeviceCount(byte[] payload) {
+        using(var r=new System.IO.BinaryReader(new System.IO.MemoryStream(payload))) {
+            uint magic=r.ReadUInt32(); if(magic!=0x48495354u) throw new Exception("bad history magic");
+            r.ReadUInt32(); return (int)r.ReadUInt32();
+        }
+    }
     static int Main(string[] args) {
         var wired=BatteryReading.Parse(new byte[]{0x5F,8,1,1},"PRO X 2 DEX","unit-prox","有线");
         wired.Path="\\\\?\\hid#vid_046d&pid_c54d&mi_02#test"; wired.Gaming=true;
@@ -65,6 +71,46 @@ internal static class Tests {
             }
             sheet.Save(args[0],System.Drawing.Imaging.ImageFormat.Png);
         }
+        // --- battery history ---
+        var histRoot=Path.Combine(Path.GetDirectoryName(args[0]),"hist-test"); Directory.CreateDirectory(histRoot);
+        var hReading=BatteryReading.Parse(new byte[]{95,4,0,0},"PRO X 2 DEX","unit-prox","2.4G");
+        var history=new BatteryHistory(histRoot); history.Load();
+        history.Record(new[]{hReading},1000);
+        Check(HistoryDeviceCount(history.Serialize())==1 && history.PointCount("unit-prox")==1,"history records one device with one point");
+        history.Record(new[]{hReading},2000);
+        Check(history.PointCount("unit-prox")==1,"same reading inside 60s is not re-recorded");
+        history.Record(new[]{BatteryReading.Parse(new byte[]{90,4,0,0},"PRO X 2 DEX","unit-prox","2.4G")},3000);
+        Check(history.PointCount("unit-prox")==2,"a changed level records immediately");
+        history.Record(new[]{hReading},3000+BatteryHistory.HeartbeatMs+1);
+        Check(history.PointCount("unit-prox")==3,"a steady level still gets a 30-minute heartbeat");
+        // Prune only runs when a new point is added; a point 30 days older than
+        // the new reading is dropped on that same add.
+        var pruneDir=Path.Combine(histRoot,"prune"); Directory.CreateDirectory(pruneDir);
+        var prune=new BatteryHistory(pruneDir); prune.Load();
+        prune.Record(new[]{hReading},0);
+        prune.Record(new[]{hReading},(long)BatteryHistory.RetentionDays*24*3600*1000+1);
+        Check(prune.PointCount("unit-prox")==1,"points older than 30 days are pruned when a new reading is added");
+        // Point cap: alternate the level so every step is a real change (a same
+        // value would need a 30-minute gap and would hit the 30-day prune first).
+        var capDir=Path.Combine(histRoot,"cap"); Directory.CreateDirectory(capDir);
+        var cap=new BatteryHistory(capDir); cap.Load();
+        for(int i=0;i<BatteryHistory.MaxPointsPerDevice+5;i++) {
+            var r=BatteryReading.Parse(new byte[]{(byte)(i%2==0?95:90),4,0,0},"PRO X 2 DEX","unit-prox","2.4G");
+            cap.Record(new[]{r},(long)(i+1)*1000);
+        }
+        Check(cap.PointCount("unit-prox")==BatteryHistory.MaxPointsPerDevice,"points are capped per device");
+        cap.Enabled=false;
+        cap.Record(new[]{BatteryReading.Parse(new byte[]{80,4,0,0},"PRO X 2 DEX","unit-prox","2.4G")},(long)(BatteryHistory.MaxPointsPerDevice+10)*(BatteryHistory.HeartbeatMs+1));
+        Check(cap.PointCount("unit-prox")==BatteryHistory.MaxPointsPerDevice,"recording is stopped while the switch is off");
+        cap.Enabled=true; cap.Clear();
+        Check(HistoryDeviceCount(cap.Serialize())==0,"clearing history removes every device");
+        Check(BatteryHistory.KeyFor(hReading)=="unit-prox","device history key is the stable serial unit id");
+        // Save/load roundtrip: the on-disk column order must match what Load parses.
+        var rtDir=Path.Combine(histRoot,Guid.NewGuid().ToString("N")); Directory.CreateDirectory(rtDir);
+        var rt=new BatteryHistory(rtDir); rt.Load(); rt.Record(new[]{hReading},1000); rt.Save();
+        var rt2=new BatteryHistory(rtDir); rt2.Load();
+        Check(rt2.PointCount("unit-prox")==1 && HistoryDeviceCount(rt2.Serialize())==1,"history survives a save/load roundtrip");
+
         Console.WriteLine("PASS "+count+" checks"); return 0;
     }
 }

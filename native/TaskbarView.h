@@ -36,6 +36,11 @@ static bool ReadableAddr(const void* p,SIZE_T n) {
 #include <memory>
 #include <string>
 #include <cstring>
+#include <vector>
+#include <mutex>
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
 
 using namespace winrt;
 using namespace Windows::UI;
@@ -94,16 +99,8 @@ bool ContainerLooksValid(void* c) {
 }
 
 struct View {
-    Panel parent{nullptr}; Border host{nullptr}; TextBlock text{nullptr}; ToolTip tooltip{nullptr};
-    Border pill{nullptr}; TextBlock suffix{nullptr},tooltipName{nullptr},tooltipValue{nullptr},tooltipStatus{nullptr},tooltipConnection{nullptr};
-    TextBlock valueUnit{nullptr},tooltipOther{nullptr};
-    Border statusWell{nullptr};
-    Grid statusLine{nullptr};
-    TextBlock statusRailText{nullptr}; // right-aligned transport text sharing ④'s rail
-    Grid tooltipTrack{nullptr}; Border trackBackground{nullptr}, tooltipFill{nullptr}, tooltipHairline{nullptr};
-    Windows::UI::Xaml::Shapes::Rectangle tickHigh{nullptr}, tickCritical{nullptr};
-    Windows::UI::Xaml::Shapes::Ellipse nameHalo{nullptr}, nameDot{nullptr};
-    FontIcon statusGlyph{nullptr};
+    Panel parent{nullptr}; Border host{nullptr}; TextBlock text{nullptr};
+    Border pill{nullptr}; TextBlock suffix{nullptr};
     Border glowRing{nullptr}; Storyboard glowStory{nullptr}; bool glowOn=false;
     ColumnDefinition column{nullptr},implicitColumn{nullptr};
     Canvas overlay{nullptr}; // position 3: absolute-positioning parent that adds no layout slot
@@ -113,13 +110,11 @@ struct View {
     bool startupState=true; // snapshot's startup flag, drives the menu label
     event_token hoverEnter{},hoverExit{};
     // Pill color state kept so a pointer hover can lift the alphas without a
-    // data dispatch; hover is the only affordance the tiny pill can carry.
+    // data dispatch. The hover card itself is the self-drawn owned popup in
+    // OwnedCard.h; the XAML side only tracks the pill's hover glass.
     Color baseTop{},baseBottom{},baseStroke{};
     bool hover=false;
     int position=-1;
-    // N3: Update() is dispatched every 500ms. Re-assigning a fresh
-    // SolidColorBrush to an open ToolTip dismisses it mid-show, so the style
-    // block only runs when an input actually changed.
     uint64_t styleSig=0;
     bool styled=false;
 };
@@ -151,6 +146,7 @@ inline Color CatWarnInk(bool light) { return light ? MixColor(CatYellow(true),Ca
 inline Color CatCritInk(bool light) { return light ? MixColor(CatRed(true),CatText(true),48) : CatRed(false); }
 
 std::unique_ptr<View> g_view;
+namespace card { void Reset(); void Shutdown(); }
 
 HWND TaskbarWindow() {
     HWND window=FindWindowW(L"Shell_TrayWnd",nullptr); DWORD pid=0;
@@ -252,6 +248,7 @@ void Remove() {
     auto& v=*g_view;
     if(v.glowStory) v.glowStory.Stop();
     OwnedMenuHide();
+    card::Shutdown();
     if(v.menuOpenToken) v.host.RightTapped(v.menuOpenToken);
     v.pill.PointerEntered(v.hoverEnter); v.pill.PointerExited(v.hoverExit);
     v.host.ContextFlyout(nullptr);
@@ -439,6 +436,7 @@ DWORD WINAPI OwnedMenuThread(void*) {
     return 0;
 }
 void ShowOwnedMenu(bool light,bool startup,int anchorX,int anchorY,int dpi) {
+    card::Reset();
     {
         std::lock_guard lock(g_menuLock);
         g_menu.light=light; g_menu.startup=startup;
@@ -452,6 +450,8 @@ void ShowOwnedMenu(bool light,bool startup,int anchorX,int anchorY,int dpi) {
     }
     if(g_menu.hwnd) PostMessageW(g_menu.hwnd,WM_APP+1,0,0);
 }
+
+#include "OwnedCard.h"
 
 bool Insert(FrameworkElement const& root,int position) {
     auto parent=Find(root,position==3 ? L"RootGrid" : L"SystemTrayFrameGrid").try_as<Panel>();
@@ -514,71 +514,6 @@ bool Insert(FrameworkElement const& root,int position) {
     pillStack.HorizontalAlignment(HorizontalAlignment::Center); pillStack.VerticalAlignment(VerticalAlignment::Center);
     pillStack.Children().Append(v->glowRing); pillStack.Children().Append(v->pill);
     v->host.Child(pillStack);
-    StackPanel card; card.Width(240); card.Padding({20,20,20,20});
-    // ① Identity band (§2.2): 16 DIP halo + 8 DIP core at the content origin,
-    // device name 6 DIP to the right of the core. The halo overhangs 4 DIP
-    // into the card padding, so the dot column is 14 wide with a -4 margin.
-    v->tooltipName=TextBlock(); v->tooltipName.FontFamily(FontFamily(L"Segoe UI Variable Text")); v->tooltipName.FontSize(13.0); v->tooltipName.FontWeight(Windows::UI::Text::FontWeights::Medium()); v->tooltipName.VerticalAlignment(VerticalAlignment::Center); v->tooltipName.TextTrimming(TextTrimming::CharacterEllipsis);
-    Grid nameRow; nameRow.Margin({0,0,0,8});
-    ColumnDefinition dotColumn; dotColumn.Width({14,GridUnitType::Pixel});
-    ColumnDefinition nameColumn; nameColumn.Width({1,GridUnitType::Star});
-    nameRow.ColumnDefinitions().Append(dotColumn); nameRow.ColumnDefinitions().Append(nameColumn);
-    Grid dotHost; dotHost.Width(16); dotHost.Height(16); dotHost.Margin({-4,0,0,0}); dotHost.VerticalAlignment(VerticalAlignment::Center);
-    v->nameHalo=Windows::UI::Xaml::Shapes::Ellipse(); v->nameHalo.Width(16); v->nameHalo.Height(16);
-    v->nameDot=Windows::UI::Xaml::Shapes::Ellipse(); v->nameDot.Width(8); v->nameDot.Height(8);
-    dotHost.Children().Append(v->nameHalo); dotHost.Children().Append(v->nameDot);
-    Grid::SetColumn(dotHost,0); Grid::SetColumn(v->tooltipName,1);
-    nameRow.Children().Append(dotHost); nameRow.Children().Append(v->tooltipName);
-    v->tooltipValue=TextBlock(); v->tooltipValue.FontFamily(FontFamily(L"Segoe UI Variable Display")); v->tooltipValue.FontSize(40.0); v->tooltipValue.FontWeight(Windows::UI::Text::FontWeights::SemiBold()); v->tooltipValue.VerticalAlignment(VerticalAlignment::Center);
-    // Editorial percent: the numeral stays threshold-colored, the unit recedes.
-    StackPanel valueRow; valueRow.Orientation(Orientation::Horizontal);
-    v->valueUnit=TextBlock(); v->valueUnit.Text(L"%"); v->valueUnit.FontFamily(FontFamily(L"Segoe UI Variable Display")); v->valueUnit.FontSize(15.0); v->valueUnit.Margin({4,0,0,6}); v->valueUnit.VerticalAlignment(VerticalAlignment::Bottom); // baseline-hug the numeral; ink α205 set in Update
-    valueRow.Children().Append(v->tooltipValue); valueRow.Children().Append(v->valueUnit);
-    v->tooltipStatus=TextBlock(); v->tooltipStatus.FontFamily(FontFamily(L"Segoe UI Variable Text")); v->tooltipStatus.FontSize(12.0); v->tooltipStatus.FontWeight(Windows::UI::Text::FontWeights::Normal()); v->tooltipStatus.VerticalAlignment(VerticalAlignment::Center);
-    // Charging is the one state that earns a symbol; verified E945 bolt. The
-    // 18x18 identity-tinted well keeps the glyph centered (kills the old
-    // baseline mismatch) and doubles as the state's only "component".
-    v->statusWell=Border(); v->statusWell.Width(18); v->statusWell.Height(18); v->statusWell.CornerRadius({6,6,6,6}); v->statusWell.VerticalAlignment(VerticalAlignment::Center); v->statusWell.Margin({0,0,6,0}); v->statusWell.Visibility(Visibility::Collapsed);
-    v->statusGlyph=FontIcon(); v->statusGlyph.Glyph(L"\uE945"); v->statusGlyph.FontFamily(FontFamily(L"Segoe MDL2 Assets")); v->statusGlyph.FontSize(12.0);
-    v->statusWell.Child(v->statusGlyph);
-    StackPanel statusRow; statusRow.Orientation(Orientation::Horizontal);
-    statusRow.Children().Append(v->statusWell); statusRow.Children().Append(v->tooltipStatus);
-    v->tooltipConnection=TextBlock(); v->tooltipConnection.FontFamily(FontFamily(L"Segoe UI Variable Text")); v->tooltipConnection.FontSize(11.0); v->tooltipConnection.VerticalAlignment(VerticalAlignment::Center); // ink α190 set in Update
-    Grid statusLine; // ④ state left / transport right, one rail (§2.2)
-    ColumnDefinition stateColumn; stateColumn.Width({1,GridUnitType::Auto});
-    ColumnDefinition railColumn; railColumn.Width({1,GridUnitType::Star});
-    statusLine.ColumnDefinitions().Append(stateColumn); statusLine.ColumnDefinitions().Append(railColumn);
-    Grid::SetColumn(statusRow,0); Grid::SetColumn(v->tooltipConnection,1);
-    statusLine.Children().Append(statusRow);
-    // The transport text MUST be in the visual tree: Update() writes to it every
-    // dispatch, and mutating an unparented WinRT object long-term corrupts the
-    // heap (the overnight 0xC0000374 pattern). The star column pins it right —
-    // a Stretch spacer inside a horizontal StackPanel never expanded (dead rail).
-    statusLine.Children().Append(v->tooltipConnection);
-    v->statusLine=statusLine; v->statusRailText=v->tooltipConnection;
-    // Signature scale: in-slot segment marks at the REAL 20%/10% thresholds.
-    // Neutral takes the card material so the track reads as cut; crossing
-    // lights Yellow/Red. Proud ticks read as scratches (user redline 11-16).
-    v->tooltipTrack=Grid(); v->tooltipTrack.Height(14); v->tooltipTrack.Margin({0,12,0,10});
-    v->trackBackground=Border(); v->trackBackground.Height(6); v->trackBackground.CornerRadius({3,3,3,3}); v->trackBackground.VerticalAlignment(VerticalAlignment::Center);
-    v->tooltipFill=Border(); v->tooltipFill.Height(6); v->tooltipFill.HorizontalAlignment(HorizontalAlignment::Left); v->tooltipFill.CornerRadius({3,3,3,3}); v->tooltipFill.VerticalAlignment(VerticalAlignment::Center);
-    // Margins are grid-relative: the content column already starts at the card
-    // padding, so 20% = 40-1 and 10% = 20-1 (the doc's 59.25/39.25 are
-    // card-relative and would double-count the 20 DIP padding).
-    v->tickHigh=Windows::UI::Xaml::Shapes::Rectangle(); v->tickHigh.Width(2); v->tickHigh.Height(6); v->tickHigh.VerticalAlignment(VerticalAlignment::Center); v->tickHigh.HorizontalAlignment(HorizontalAlignment::Left); v->tickHigh.Margin({39,0,0,0});
-    v->tickCritical=Windows::UI::Xaml::Shapes::Rectangle(); v->tickCritical.Width(2); v->tickCritical.Height(6); v->tickCritical.VerticalAlignment(VerticalAlignment::Center); v->tickCritical.HorizontalAlignment(HorizontalAlignment::Left); v->tickCritical.Margin({19,0,0,0});
-    v->tooltipTrack.Children().Append(v->trackBackground); v->tooltipTrack.Children().Append(v->tooltipFill);
-    v->tooltipTrack.Children().Append(v->tickHigh); v->tooltipTrack.Children().Append(v->tickCritical);
-    // One hairline between readout and state (§2.2): one cut is a partition.
-    v->tooltipHairline=Border(); v->tooltipHairline.Height(1); v->tooltipHairline.Margin({0,0,0,10});
-    // Companion mouse summary fed by tooltip line 1; hidden for single-mouse setups.
-    v->tooltipOther=TextBlock(); v->tooltipOther.FontFamily(FontFamily(L"Segoe UI Variable Text")); v->tooltipOther.FontSize(11.5); v->tooltipOther.Margin({0,8,0,0});
-    // The companion line is longer than the card is wide ("… · Bolt 接收器");
-    // without a width cap and wrapping it ran past the card edge and got cut
-    // mid-word. Wrap inside the 200 DIP content column instead.
-    v->tooltipOther.TextWrapping(TextWrapping::Wrap); v->tooltipOther.MaxWidth(200); v->tooltipOther.Visibility(Visibility::Collapsed); // ink α225 set in Update
-    card.Children().Append(nameRow); card.Children().Append(valueRow); card.Children().Append(v->tooltipTrack); card.Children().Append(v->tooltipHairline); card.Children().Append(statusLine); card.Children().Append(v->tooltipOther);
-    v->tooltip=ToolTip(); v->tooltip.Padding({0,0,0,0}); v->tooltip.CornerRadius({12,12,12,12}); v->tooltip.Content(card); ToolTipService::SetToolTip(v->pill,v->tooltip); // pill only: hovering the empty slot corners must not open the card
     // Right-click opens the owned layered menu (MenuWindow block above): the
     // stock MenuFlyout cannot be reshaped and a XAML Flyout above the taskbar
     // never receives pointer input, so this surface is drawn and hit-tested here.
@@ -718,109 +653,12 @@ void Update(Work& work) {
     Color stroke=WithAlphaA(pillColor,strA);
     uint64_t sig=Signature(s,light);
     bool restyle=!v.styled||sig!=v.styleSig;
-    if(restyle) { // N3: nothing changed => touch no ToolTip property, keep it open
+    if(restyle) { // N3: nothing changed => leave the styled pill untouched
     v.text.Foreground(SolidColorBrush(color)); v.suffix.Foreground(SolidColorBrush(color));
     v.suffix.Opacity(light?0.80:0.72); // §4.1: rest has no glass, opacity carries the unit's recession
     // Layered glass pill: dense at the top edge, fading toward the bottom.
     v.baseTop=fillTop; v.baseBottom=fillBottom; v.baseStroke=stroke;
     PaintPill(v);
-    std::wstring detail(s.tooltip);
-    size_t nl=detail.find(L'\n');
-    v.tooltipName.Text(nl==std::wstring::npos ? detail : detail.substr(0,nl));
-    if(nl!=std::wstring::npos && nl+1<detail.size()) {
-        v.tooltipOther.Visibility(Visibility::Visible);
-        {   // The card column is 200 DIP wide; "Bolt 接收器" overflowed it and left
-            // a lone 器 on the second row. Shorten the transport name for the card
-            // only - the tooltip keeps the full wording.
-            std::wstring other=detail.substr(nl+1);
-            std::wstring const longName=L"Bolt 接收器";
-            size_t at=other.find(longName);
-            if(at!=std::wstring::npos) other.replace(at,longName.size(),L"Bolt");
-            v.tooltipOther.Text(other);
-        }
-    } else v.tooltipOther.Visibility(Visibility::Collapsed);
-
-    v.tooltipValue.Text(std::to_wstring(s.percent)); // numeral only: the % lives in valueUnit (F1)
-    // §2.2: the CARD numeral carries identity when healthy (the pill numeral
-    // stays Text at rest — §4.1 clock isomorphism, probe-asserted). Stale
-    // readings decay the whole numeral to α190 (§3.6).
-    Color valueColor=warnRed ? CatCritInk(light) : warnYellow ? CatWarnInk(light) : identity;
-    if(s.state==2) valueColor=WithAlphaA(valueColor,190);
-    v.tooltipValue.Foreground(SolidColorBrush(valueColor));
-    Color muted=CatSubtext(light);
-    v.nameHalo.Fill(SolidColorBrush(WithAlphaA(identity,36)));
-    v.nameDot.Fill(SolidColorBrush(identity));
-    v.tooltipHairline.Background(SolidColorBrush(WithAlphaA(CatBorder(light),115)));
-    v.statusRailText.TextAlignment(TextAlignment::Right);
-    // Threshold ticks: real 20%/10% positions; neutral = card material (light
-    // flat Surface, dark Base sits on the Surface→Scrim gradient at the track
-    // row) so the mark reads as a cut, crossed = full Yellow/Red (§2.2).
-    Color neutralTick=light ? CatSurface(light) : CatBase(light);
-    // N2: each notch is judged independently: the 20% mark stays lit at any
-    // reading at or below 20 (including <=10), the 10% mark only at or below 10.
-    Color highTick=s.percent<=20 ? CatYellow(light) : neutralTick;
-    // N2: the 10% mark never inherits the 20% amber; it is neutral above 10%.
-    Color critTick=warnRed ? CatRed(light) : neutralTick;
-    v.tickHigh.Fill(SolidColorBrush(highTick)); v.tickCritical.Fill(SolidColorBrush(critTick));
-    // State matrix (design doc §2.3).
-    std::wstring charge;
-    if(s.state==2) charge=L"正在重连 · 上次读数";
-    else if(!gaming) charge=L"AA 电池供电";
-    else switch(s.charging) {case 0:charge=L"未充电";break;case 1:charge=L"正在充电";break;case 2:charge=L"慢速充电";break;case 3:charge=L"已充满";break;case 4:charge=L"充电异常";break;default:charge=L"未知充电状态 ("+std::to_wstring(s.charging)+L")";}
-    bool showWell=false;
-    Color wellFill=identity, wellStroke=identity, boltColor=identity;
-    if(s.state==2) { v.tooltipStatus.Foreground(SolidColorBrush(CatWarnInk(light))); }
-    else if(!gaming || s.charging==0 || s.charging==3) {
-        v.tooltipStatus.Foreground(SolidColorBrush(WithAlphaA(CatText(light),s.charging==3?235:220)));
-        if(s.charging==3 && gaming) { /* full: no bolt */ }
-        else if(!gaming) { v.tooltipStatus.Foreground(SolidColorBrush(WithAlphaA(CatSubtext(light),220))); }
-    } else if(s.charging==4) {
-        charge=L"充电异常"; v.tooltipStatus.Foreground(SolidColorBrush(CatCritInk(light)));
-        wellFill=WithAlphaA(CatRed(light),34); wellStroke=WithAlphaA(CatRed(light),110); boltColor=CatRed(light); showWell=true;
-    } else { // charging 1/2
-        v.tooltipStatus.Foreground(SolidColorBrush(WithAlphaA(CatText(light),235)));
-        wellFill=WithAlphaA(identity,34); wellStroke=WithAlphaA(identity,90); boltColor=identity; showWell=true;
-    }
-    v.statusWell.Visibility(showWell ? Visibility::Visible : Visibility::Collapsed);
-    v.statusWell.Background(SolidColorBrush(wellFill)); v.statusWell.BorderBrush(SolidColorBrush(wellStroke)); v.statusWell.BorderThickness({1,1,1,1});
-    v.statusGlyph.Foreground(SolidColorBrush(boltColor));
-    v.tooltipStatus.Text(charge);
-    v.tooltipConnection.Text(s.state==2 ? L"等待设备恢复连接" : s.transport==1 ? L"USB 有线" : s.transport==3 ? L"蓝牙" : s.transport==0 ? L"" : L"2.4G 无线"); // F4 + missing transport hides
-    v.tooltipConnection.Visibility(s.transport==0 ? Visibility::Collapsed : Visibility::Visible);
-    v.tooltip.RequestedTheme(light ? ElementTheme::Light : ElementTheme::Dark);
-    // Card materials (design doc §2.4): Edge-lit gaming / Frosted office /
-    // Warning override. Dark gets a Surface→Scrim gradient; light stays flat.
-    if(light) v.tooltip.Background(SolidColorBrush(CatSurface(light)));
-    else {
-        LinearGradientBrush cardBrush;
-        cardBrush.StartPoint({0,0}); cardBrush.EndPoint({0,1});
-        GradientStop cs; cs.Color(CatSurface(light)); cs.Offset(0.0);
-        GradientStop ce; ce.Color(CatScrim(light)); ce.Offset(1.0);
-        cardBrush.GradientStops().Append(cs); cardBrush.GradientStops().Append(ce);
-        v.tooltip.Background(cardBrush);
-    }
-    // Card edge: identity (Mauve gaming full α255 dark / Sapphire office α90);
-    // warning forces α200 Yellow/Red. Dark-only per design doc §2.4 light rule.
-    int edgeA=gaming ? (light?210:255) : (light?0:90);
-    if(warnYellow||warnRed) { edgeA=200; }
-    if(light && !gaming) edgeA=0; // frosted office: no visible edge in light
-    if(light && gaming) v.tooltip.BorderBrush(SolidColorBrush(WithAlphaA(CatMauve(true),edgeA)));
-    else if(warnYellow) v.tooltip.BorderBrush(SolidColorBrush(WithAlphaA(CatYellow(light),edgeA)));
-    else if(warnRed) v.tooltip.BorderBrush(SolidColorBrush(WithAlphaA(CatRed(light),edgeA)));
-    else if(gaming) v.tooltip.BorderBrush(SolidColorBrush(WithAlphaA(CatMauve(light),edgeA)));
-    else v.tooltip.BorderBrush(SolidColorBrush(WithAlphaA(CatSapphire(light),edgeA==0?0:90)));
-    bool edgeVisible=gaming||warnYellow||warnRed||!light;
-    v.tooltip.BorderThickness(edgeVisible ? Thickness(1) : Thickness(0));
-    v.tooltipName.Foreground(SolidColorBrush(WithAlphaA(CatText(light),235)));
-    v.valueUnit.Foreground(SolidColorBrush(WithAlphaA(muted,205)));
-    v.tooltipConnection.Foreground(SolidColorBrush(WithAlphaA(muted,190)));
-    v.tooltipOther.Foreground(SolidColorBrush(WithAlphaA(muted,225)));
-    bool staleRow=detail.find(L"旧读数")!=std::wstring::npos;
-    v.tooltipOther.Foreground(SolidColorBrush(staleRow ? WithAlphaA(CatWarnInk(light),210) : WithAlphaA(muted,225)));
-    v.trackBackground.Background(SolidColorBrush(CatBorder(light)));
-    v.tooltipFill.Background(SolidColorBrush(s.percent<=20 ? pillColor : identity));
-    v.tooltipFill.Width(200.0*s.percent/100.0);
-    Automation::AutomationProperties::SetName(v.host,hstring(s.tooltip));
     v.startupState=s.startup;
     // Charge state: 1..3 charging, 4 fault, 0 unknown (design doc 4.4).
     bool chargingNow=s.charging>=1 && s.charging<=3;
@@ -833,12 +671,29 @@ void Update(Work& work) {
     v.host.UpdateLayout();
     v.styled=true; v.styleSig=sig;
     } // restyle
+    // The hover card is now a self-drawn popup owned by this process (card::
+    // in OwnedCard.h). Publish the snapshot and the pill's screen rect on every
+    // dispatch; the card itself decides whether that changed anything worth a
+    // repaint (content fingerprint gating on its own thread).
+    card::NotePill(v);
+    card::Publish(s,light);
+
     auto point=v.host.TransformToVisual(root.Content().as<UIElement>()).TransformPoint({0,0});
     work.health=L"visible position="+std::to_wstring(s.position)+L" percent="+std::to_wstring(s.percent)+L" x="+std::to_wstring(point.X)+L" y="+std::to_wstring(point.Y)+L" width="+std::to_wstring(v.host.ActualWidth())+L" height="+std::to_wstring(v.host.ActualHeight())+L" parent="+std::wstring(get_class_name(v.parent));
     work.health+=L" style=catppuccin pillWidth="+std::to_wstring(v.pill.ActualWidth())+L" pillHeight="+std::to_wstring(v.pill.ActualHeight())+L" numberWidth="+std::to_wstring(v.text.ActualWidth())+L" suffixWidth="+std::to_wstring(v.suffix.ActualWidth());
     work.health+=L" state="+std::to_wstring(s.state)+L" textRGB="+std::to_wstring(color.R)+L","+std::to_wstring(color.G)+L","+std::to_wstring(color.B);
-    auto solidRGB=[](Windows::UI::Xaml::Shapes::Rectangle const& r){ auto b=r.Fill().as<SolidColorBrush>(); return std::to_wstring(b.Color().R)+L","+std::to_wstring(b.Color().G)+L","+std::to_wstring(b.Color().B); };
-    work.health+=L" tickHigh="+solidRGB(v.tickHigh)+L" tickCritical="+solidRGB(v.tickCritical)+L" other="+(v.tooltipOther.Visibility()==Visibility::Visible?L"1":L"0")+L" kind="+(gaming?L"gaming":L"office");
+    // Threshold tick colours (probe-asserted): neutral takes the card material,
+    // crossed lights Yellow/Red; each notch is judged independently.
+    Color neutralTick=light?CatSurface(light):CatBase(light);
+    Color highTick=s.percent<=20?CatYellow(light):neutralTick;
+    Color critTick=warnRed?CatRed(light):neutralTick;
+    std::wstring detail(s.tooltip);
+    size_t nl=detail.find(L'\n');
+    bool hasOther=nl!=std::wstring::npos && nl+1<detail.size();
+    work.health+=L" tickHigh="+std::to_wstring(highTick.R)+L","+std::to_wstring(highTick.G)+L","+std::to_wstring(highTick.B)
+        +L" tickCritical="+std::to_wstring(critTick.R)+L","+std::to_wstring(critTick.G)+L","+std::to_wstring(critTick.B)
+        +L" other="+(hasOther?L"1":L"0")+L" kind="+(gaming?L"gaming":L"office");
+    work.health+=L" card="+card::DiagText();
     // §4.3 diagnostics: glass top stop and unit opacity, for probe assertions.
     wchar_t unitBuf[16]; _snwprintf_s(unitBuf,16,_TRUNCATE,L"%.2f",light?0.80:0.72);
     work.health+=L" pillTopARGB="+std::to_wstring(v.baseTop.A)+L","+std::to_wstring(v.baseTop.R)+L","+std::to_wstring(v.baseTop.G)+L","+std::to_wstring(v.baseTop.B)+L" unitOpacity="+unitBuf;

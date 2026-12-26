@@ -14,8 +14,8 @@ using System.Windows.Forms;
 using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("鼠标电量")]
-[assembly: System.Reflection.AssemblyVersion("4.5.2.0")]
-[assembly: System.Reflection.AssemblyFileVersion("4.5.2.0")]
+[assembly: System.Reflection.AssemblyVersion("4.6.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("4.6.0.0")]
 namespace MouseBattery {
 internal static class Startup {
     const string RunKey=@"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -430,6 +430,8 @@ internal sealed class TrayContext : ApplicationContext {
     readonly DisplayState state=new DisplayState();
     readonly Stopwatch uptime=Stopwatch.StartNew();
     readonly TaskbarPublisher publisher=new TaskbarPublisher();
+    readonly BatteryHistory history;
+    readonly string historyPath;
     NativeHost native;
     NotifyIcon trayIcon; Icon trayIconImage;
     bool degraded,trayIconLight,startupEnabled,degradedAnnounced,trayPromoted;
@@ -450,7 +452,7 @@ internal sealed class TrayContext : ApplicationContext {
     readonly EventWaitHandle quit=new EventWaitHandle(false,EventResetMode.AutoReset,Program.ExitEventName);
     readonly EventWaitHandle toggleStartup=new EventWaitHandle(false,EventResetMode.AutoReset,Program.ToggleEventName);
     readonly string statusPath=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"data","status.txt");
-    Form manager; Label managerDevice, managerConnection, managerCharge, managerCompanion; Panel chip, managerReadout; CheckBox managerStartup; PositionPicker positionPicker;
+    Form manager; Label managerDevice, managerConnection, managerCharge, managerCompanion; Panel chip, managerReadout; CheckBox managerStartup; ToggleSwitch managerHistory; RoundedButton historyClear; PositionPicker positionPicker;
     string readoutText="--"; Color readoutColor;
     int chipDesignWidth=120; string chipKey;
     // Content fingerprint of the last card paint; the equal-string case is the
@@ -489,6 +491,15 @@ internal sealed class TrayContext : ApplicationContext {
             object value=key==null ? null : key.GetValue("TaskbarPosition");
             position=value is int ? (int)value : 0;
             if(position<0 || position>3) throw new InvalidDataException("Invalid TaskbarPosition setting");
+        }
+        historyPath=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"data","history.tsv");
+        Directory.CreateDirectory(Path.GetDirectoryName(historyPath));
+        history=new BatteryHistory(Path.GetDirectoryName(historyPath));
+        history.Load();
+        history.MarkDirty();
+        using(var key=Registry.CurrentUser.OpenSubKey(@"Software\MouseBatteryTray")) {
+            object hv=key==null ? null : key.GetValue("HistoryEnabled");
+            history.Enabled=hv is int ? (int)hv!=0 : true;
         }
         // Establish the UI synchronization context before starting asynchronous HID work.
         dispatcher.Show(); // off-screen 1x1; required before raw input can target it
@@ -589,6 +600,7 @@ internal sealed class TrayContext : ApplicationContext {
             if(closing) return;
             state.Apply(result.ToArray(),uptime.ElapsedMilliseconds);
             state.MarkFailed(source.FailedPaths.ToArray(),uptime.ElapsedMilliseconds);
+            history.Record(result.ToArray(),DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
             if(result.Count>0) publisher.MarkSuccess();
             failure=source.LastError;
             // Per-device backoff lives inside BatterySource; the outer cadence
@@ -608,6 +620,7 @@ internal sealed class TrayContext : ApplicationContext {
         long now=uptime.ElapsedMilliseconds;
         bool visible=state.Visible(now);
         string text=state.Tooltip(now);
+        if(history.Dirty) { publisher.PublishHistory(history); history.Save(); }
         if(degraded) UpdateTrayIcon(visible,text);
         else {
             publisher.Publish(state,now,position,startupEnabled);
@@ -619,7 +632,7 @@ internal sealed class TrayContext : ApplicationContext {
         }
         string status=visible ? text : "未连接或电量暂不可用\n"+failure;
         if(manager!=null && !manager.IsDisposed) UpdateManagerDisplay(visible);
-        string diagnostic="Build="+buildId+"\nTaskbarDataVisible="+visible+"\nPosition="+position+"\n"+status+"\nStartup="+startupEnabled+"\nReadError="+failure+"\nActiveKey="+(state.ActiveKey??"(none)")+"\nRawInput="+(rawInputOk?"on":"off")+"\nDispatcherMsgs="+dispatcher.Total+"\nDispatcherRaw="+dispatcher.Raw+"\nRawSeen="+rawSeen+"\nRawReg="+rawRegInfo+"\nDevNodesChanged="+deviceNodesChanged+"\nTokens="+state.TokenDump+"\nRawLast="+rawLast+"\nRawInputError="+rawInputError+"\nDevices="+state.Describe(now)+"\nPollInterval="+pollInterval+"\nNative="+(native!=null ? native.Status : "降级托盘（"+degradedReason+"）");
+        string diagnostic="Build="+buildId+"\nTaskbarDataVisible="+visible+"\nPosition="+position+"\n"+status+"\nStartup="+startupEnabled+"\nReadError="+failure+"\nActiveKey="+(state.ActiveKey??"(none)")+"\nRawInput="+(rawInputOk?"on":"off")+"\nDispatcherMsgs="+dispatcher.Total+"\nDispatcherRaw="+dispatcher.Raw+"\nRawSeen="+rawSeen+"\nRawReg="+rawRegInfo+"\nDevNodesChanged="+deviceNodesChanged+"\nTokens="+state.TokenDump+"\nRawLast="+rawLast+"\nRawInputError="+rawInputError+"\nDevices="+state.Describe(now)+"\nPollInterval="+pollInterval+"\nHistory="+(history.Enabled?"on":"off")+"\nNative="+(native!=null ? native.Status : "降级托盘（"+degradedReason+"）");
         diagnostic+=Environment.NewLine+"Repaints="+readoutPaints+"/"+trackPaints;
         if(diagnostic!=lastStatus) {
             try { File.WriteAllText(statusPath,DateTimeOffset.Now.ToString("o")+"\n"+diagnostic,Encoding.UTF8); }
@@ -981,6 +994,24 @@ internal sealed class TrayContext : ApplicationContext {
             // Enter/Esc close the window only; exiting the resident tool stays an explicit click.
             manager.AcceptButton=close; manager.CancelButton=close;
             controls.Add(note); controls.Add(exit); controls.Add(close);
+            // Battery history controls: one toggle to stop recording (existing
+            // points are kept until cleared) and one confirm-guarded clear.
+            managerHistory=new ToggleSwitch(light) { Text="记录电量历史",AccessibleName="记录电量历史",AccessibleDescription="控制是否把鼠标电量记录到本地历史，用于查看电量趋势",Location=new Point(20,commandY+64),Checked=history.Enabled };
+            managerHistory.CheckedChanged+=delegate {
+                if(updatingSettings) return;
+                history.Enabled=managerHistory.Checked;
+                try { using(var key=Registry.CurrentUser.CreateSubKey(@"Software\MouseBatteryTray")) key.SetValue("HistoryEnabled",managerHistory.Checked?1:0,RegistryValueKind.DWord); }
+                catch(UnauthorizedAccessException e) { MessageBox.Show("无法保存历史记录设置："+e.Message,"鼠标电量"); }
+                catch(SecurityException e) { MessageBox.Show("无法保存历史记录设置："+e.Message,"鼠标电量"); }
+            };
+            historyClear=new RoundedButton(light,false) { Text="清空历史",AccessibleName="清空历史",Location=new Point(MouseBattery.Ui.WidthWindow-20-96,commandY+62),Size=new Size(96,34) };
+            historyClear.Click+=delegate {
+                if(MessageBox.Show("清空后，所有鼠标的电量历史都会被删除，且无法恢复。确定清空吗？","清空电量历史",MessageBoxButtons.YesNo,MessageBoxIcon.Warning)!=DialogResult.Yes) return;
+                history.Clear();
+                publisher.PublishHistory(history);
+                history.Save();
+            };
+            controls.Add(managerHistory); controls.Add(historyClear);
             manager.Controls.AddRange(controls.ToArray());
             // This programmatic layout is measured in 96-DPI units. Scale its
             // bounds once; the font already uses the current display DPI.
@@ -996,6 +1027,7 @@ internal sealed class TrayContext : ApplicationContext {
     }
     protected override void ExitThreadCore() {
         closing=true; timer.Stop();
+        try { history.Save(); publisher.PublishHistory(history); } catch(IOException) { } catch(UnauthorizedAccessException) { }
         EventLog.Write("exit");
         // Deliberate quit (menu, --exit, settings): tell the watchdog not to
         // relaunch. A hard kill never reaches here, so the event stays Reset.
