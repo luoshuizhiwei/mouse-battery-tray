@@ -1,6 +1,10 @@
-﻿param([string]$CompilerRoot='E:\AgentWork\MouseBattery\toolchain\taskbar-v2\build-tools\Compiler')
+﻿param(
+    [string]$CompilerRoot='E:\AgentWork\MouseBattery\toolchain\taskbar-v2\build-tools\Compiler',
+    [string]$OutputDirectory='E:\Agent任务\进行中\MouseBattery\standalone\candidate'
+)
 $ErrorActionPreference='Stop'
-$output='E:\Agent任务\进行中\MouseBattery\standalone\candidate\MouseBattery.Native.dll'
+New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
+$output=Join-Path $OutputDirectory 'MouseBattery.Native.dll'
 $source=Join-Path $PSScriptRoot 'native\NativeHost.cpp'
 Push-Location $CompilerRoot
 try {

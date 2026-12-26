@@ -1,6 +1,6 @@
 param(
   [string]$OutPath = '',
-  [string]$AppExe = 'E:\Agent任务\进行中\MouseBattery\app\MouseBattery.exe'
+  [string]$AppExe = 'D:\Application\MouseBattery\MouseBattery.exe'
 )
 $ErrorActionPreference = 'Stop'
 if (-not $OutPath) {

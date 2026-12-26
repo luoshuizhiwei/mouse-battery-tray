@@ -3,6 +3,82 @@
 按日期倒序的详细记录，新的在上。现态、交付指纹、已知缺口与下一步只在 [current.md](current.md) 维护，本文件不再更新那些内容。
 2026-12-26 之前的条目原属 `current.md`（已并入本文件），其中「当前正式交付」「当前运行版本」等说法是当时的状态，不再有效。
 
+## 2026-12-26 22:25 趋势卡二次重排并部署
+
+- **修正视觉问题**：上一版右侧把变化量和起点挤在一起，指标面板又贴近主读数。移除可由当前电量和变化量推得的起点数字，右侧仅保留档位与变化结论；拉开主读数与指标面板、面板与曲线的垂直间距。
+- **重新分配空间**：双设备芯片按名称宽度排在同一行，正常名称完整显示，长名称才省略；因此曲线多出一行高度。最近充电和续航仍放在等宽两列，标签/值对齐。
+- **预览**：暗色双设备平电量 `E:\AgentWork\MouseBattery\review-20261226\card-layout-final-preview2-20261226\scenes\15-trend24-flat-dark.png`；亮色 24 小时与长名称在同目录的 `10-trend24-light.png`、`13-trend-longnames.png`。
+- **全套验证通过**：`E:\AgentWork\MouseBattery\review-20261226\card-layout-final-20261226\` 保存 22:25 门禁：逻辑 65、IPC 18、恢复 9、看门狗 9、NativeHost 文件 7、原生趋势/解析/断段 36、15 张渲染图、原生 DLL 编译、完整应用编译、Raw Input canary（3 只设备、0 失败）。EXE SHA256 `4F310822E8F2CCFC03F966399BB8CDC5D4FDD16E2298EEBE6038F195F792E090`，内嵌 DLL SHA256 `D17C76B718A051124EA7DFD2AE77B3D5911E82F67A52840DD2DA23C0340B787B`。
+- **部署完成**：22:25 使用 `deploy.ps1 -NoPrune` 更新正式程序；新进程 PID 30968，`Build=4.6.0.0-4F310822`，22:25:21 `attach-ok`。上一版保存在 `D:\Application\MouseBattery\MouseBattery-prev-693AB65F.exe`；没有执行备份或组件清理。
+- **验收边界**：构建与部署状态校验通过；桌面自动化没有暴露任务栏悬停卡片窗口，实际悬停视觉仍未截屏核验。源码改动未提交、未推送。
+
+## 2026-12-26 22:13 趋势页重新排版并部署
+
+- **重新分配空间**：两只鼠标的芯片按名称宽度排进同一行，长名称完整显示，给图表腾出一行高度；当前电量与右侧档位标题顶边对齐，变化结论与起点并排；最近充电和续航用等宽两列面板，标签/值对齐并有细分隔线。
+- **预览**：双设备平电量场景 `E:\AgentWork\MouseBattery\review-20261226\card-layout-redesign-check-20261226\scenes\15-trend24-flat-dark.png`；长名称与 7 天断段场景 `13-trend-longnames.png`。
+- **全套验证通过**：`E:\AgentWork\MouseBattery\review-20261226\card-layout-redesign-final-20261226\` 保存 22:13 门禁：逻辑 65、IPC 18、恢复 9、看门狗 9、NativeHost 文件 7、原生趋势/解析/断段 36、15 张渲染图、原生 DLL 编译、完整应用编译、Raw Input canary（3 只设备、0 失败）。EXE SHA256 `693AB65F399A48C98E7362A5705DBE408791F15AF3A1B0A879CE85FD6244895B`，内嵌 DLL SHA256 `36BD75F77BB1118712AB4DEF11F4C01E94C66C78E4419963CC6F23D58C18E4EB`。
+- **部署完成**：22:13 使用 `deploy.ps1 -NoPrune` 更新正式程序；新进程 PID 39608，`Build=4.6.0.0-693AB65F`，22:13:24 `attach-ok`。上一版保存在 `D:\Application\MouseBattery\MouseBattery-prev-14031304.exe`，其余旧备份也保留。没有执行备份或组件清理。
+- **验收边界**：构建与部署状态校验通过；桌面自动化没有暴露任务栏悬停卡片窗口，实际悬停视觉仍未截屏核验。源码改动未提交、未推送。
+
+## 2026-12-26 21:38 趋势页对齐修正并部署
+
+- **对齐修正**：用户指出上一版摘要仍显得散。将 24 小时标题与大号电量视觉顶边对齐，把变化结论和起点排成一条并右对齐；「最近充电 / 续航」放入等宽两列面板，标签与值分两行、列间加细分隔线，并给主读数和指标面板留出间距。
+- **预览**：暗色、平电量、双设备合成场景在 `E:\AgentWork\MouseBattery\review-20261226\card-layout-alignment-final-20261226\scenes\15-trend24-flat-dark.png`；长设备名与断段预览在同目录 `13-trend-longnames.png`。
+- **全套验证通过**：`E:\AgentWork\MouseBattery\review-20261226\card-alignment-final-20261226\` 保存 21:38 门禁：逻辑 65、IPC 18、恢复 9、看门狗 9、NativeHost 文件 7、原生趋势/解析/断段 36、15 张渲染图、原生 DLL 编译、完整应用编译、Raw Input canary（3 只设备、0 失败）。候选 EXE SHA256 `14031304285415BDC4704B4F0FA14FD62AD36C4141C0E0D50616920D19F1EE38`，内嵌 DLL SHA256 `68DFF3302C08EFD3C47CBBE391843501A35AB1D05524088A0779288C633686F9`。
+- **部署完成**：21:38 使用 `deploy.ps1 -NoPrune` 更新正式程序；新进程 PID 35236，`Build=4.6.0.0-14031304`，21:38:30 `attach-ok`；上一版保存在 `D:\Application\MouseBattery\MouseBattery-prev-9A706B6A.exe`，更早回滚版也保留。没有执行备份或组件清理。
+- **验收边界**：桌面自动化没有暴露任务栏悬停卡片窗口，部署已校验但实际悬停画面仍未截屏核验。源码改动未提交、未推送。
+
+## 2026-12-26 19:49 趋势页字号与「现在」页对齐
+
+- **问题与调整**：用户指出从「现在」切换到 24 小时趋势时，文字明显缩小。趋势摘要改成与主视图接近的大号当前电量（40 DIP；「现在」页为 46 DIP），右侧显示该档位变化与起点；同时放大时间档位、设备芯片、标签和值，保留图表轴刻度为辅助层级。这样避免趋势页里首末值摘要挤压主电量焦点。
+- **预览**：同尺寸暗色 24 小时合成图 `E:\AgentWork\MouseBattery\review-20261226\card-size-match-final-20261226\evidence\native-card-render\20261226-194906-127\scenes\15-trend24-flat-dark.png`；长设备名场景和 `现在` 页也在相邻场景中用于对照。
+- **全套验证通过**：`E:\AgentWork\MouseBattery\review-20261226\card-size-match-final-20261226\` 保存 2026-12-26 19:49 证据：逻辑 65、IPC 18、恢复 9、看门狗 9、NativeHost 文件 7、原生趋势/解析/断段 36、15 张渲染图、原生 DLL 编译、完整应用编译、Raw Input canary（2 只鼠标、0 失败）。DLL SHA256 `ECB2BEC0CA5CCAEDD8E5343DABDDEBDC6C46C5B0AC7C9EDDAE9AC73B912C0456`，EXE SHA256 `9A706B6AA36F788355AA96045F9C687F7D0D74F8A6DB799EE1CCE654255A7C03`。
+- **部署完成**：2026-12-26 21:27 使用 `deploy.ps1 -NoPrune` 更新正式程序，旧版保存在 `D:\Application\MouseBattery\MouseBattery-prev-FCBCBA11.exe`。新进程 PID 8756，`Build=4.6.0.0-9A706B6A`，`Native=initialized`；`deploy-record.txt` 已记录。未执行旧备份或组件清理。
+- **验收边界**：构建与部署状态校验通过；部署时卡片处于 hidden，真实悬停、点击和切换档位的视觉交互尚未实测。当前源码改动未提交、未推送。
+
+## 2026-12-26 19:38 趋势卡排版优化
+
+- **摘要层级**：把首末电量拆成大号主数值，箭头弱化，变化结论靠右并按正向/持平区分颜色；最近充电和续航改成两组独立标签/值，降低原来一整行文字挤在一起的感觉。
+- **图表可读性**：24 小时横轴两端改成「昨日 / 现在」，移除重复的 `HH:mm` 端点；曲线面积填充从 26/255 降到 14/255，让稀疏或平直记录不再形成过重色块。
+- **对照图**：离线渲染新增暗色、双设备、平电量 24 小时场景，并复核长设备名与 7 天断档布局。预览图在 `E:\AgentWork\MouseBattery\review-20261226\card-layout-final-20261226\scenes\15-trend24-flat-dark.png`。
+- **全套验证通过**：`E:\AgentWork\MouseBattery\review-20261226\trend-card-layout-final-20261226\` 保存 2026-12-26 19:38 证据：逻辑 65、IPC 18、恢复 9、看门狗 9、NativeHost 文件 7、原生趋势/解析/断段 36、15 张渲染图、原生 DLL 编译、完整应用编译、Raw Input canary（2 只鼠标、0 失败）。候选 DLL SHA256 `21B333ACF9972E484CE5E36A8876FCDCCC3EAE35BB138133979496ACFD44D09B`，候选 EXE SHA256 `B8EB215964E87E6448CF7E70A09950BBFB89D798CE8E66AD3CCE9613E5AAA5CC`；未部署。
+- **验收边界**：实际 Explorer 卡片还未替换；本次视觉结论来自合成场景渲染，未验证真实数据下的交互观感。当前改动未提交、未推送。
+
+---
+
+## 2026-12-26 19:26 趋势数据可信度优化
+
+- **共享历史解码**：将 `ReadHistory` 中的 payload 解析提取为 `DecodeHistory`，生产读取仍通过它；对 magic、已提交偶数序号、设备数、UTF-16 key 长度、载荷边界、每设备点数及百分比范围做拒收。解析失败保留卡片已有快照。
+- **绘图断段**：把图表和「现在」页迷你曲线共用的连续段边界提取为 `ConnectedSegmentEnd`。新增断言覆盖恰好 4 小时仍连接、超过后断开、超过 25 个百分点跳变、重复时间戳，以及 1500 点上限边界；共享历史还覆盖空数据、多设备、乱序排序、奇数写入序号、截断、长度错误和非法电量。
+- **1500 点预算核查**：30 天按 30 分钟稳定心跳约有 1440 点，1500 上限只额外容纳约 60 次变化；超限会删最旧点，因此高频充电/变化会缩短实际覆盖天数。尚未改变上限或采样策略，避免未比较内存预算与保留策略就改用户数据口径。
+- **跳变确认**：按既有设计在 `BatteryHistory.Record` 中暂存 ≥10 个百分点跳变；连续两次相同的新百分比与充电状态才写历史，一次尖峰恢复原值会丢弃，普通小幅变化和充电状态单独变化即时写入。实时读数路径未改变。新增 6 项托管测试覆盖阈值、重复确认、尖峰回退、候选变化和充电状态。
+- **全套验证通过**：`E:\AgentWork\MouseBattery\review-20261226\trend-confidence-releasecheck-20261226\` 保存 2026-12-26 19:26 证据：逻辑 65、IPC 18、恢复 9、看门狗 9、NativeHost 文件 7、原生趋势/解析/断段 36、14 张渲染图、原生 DLL 编译、完整应用编译，以及 Raw Input canary（2 只鼠标、0 失败）。候选 DLL SHA256 `AC141B35069229847889DDD05DA71DCE682BD0D27E9347EA5C7B177808D12427`，候选 EXE SHA256 `993FC3E948168AD4179B125FCBF302AB45BF0D81D8017658140C6E10DB934C1D`；未部署。编译仍有既有隔离测试拆分的 `CS0649` 诊断，没有编译错误或测试失败。
+- 首次最终门禁被测试夹具的奇数序号拒绝；改为有效偶数序号后重跑全套通过。当前改动未提交、未推送。
+
+---
+
+## 2026-12-26 16:38 测试门禁与趋势计算优化
+
+- **离线渲染并入仓库**：将 `card-render.cpp` 作为 `tools\NativeCardRender.cpp` 纳入版本控制，新增 `tools\Test-NativeCardRender.ps1`；不复制原来的预编译 EXE。它编译真实 `TaskbarView.h` / `OwnedCard.h`，使用合成数据输出 14 张 PNG；保存失败或缺图会让门禁失败。
+- **趋势计算断言**：同一原生门禁新增 8 项 `Connected` / `ChangeInWindow` 边界断言和 9 项 ETA 断言，覆盖无记录、过旧/未来时间、充电中、样本少、耗电过慢/过快、超过 90 天和有效估算。`EtaText` 现在给出短原因（`暂无记录`、`记录较少`、`正在充电`、`读数过旧`、`时间异常`、`耗电太慢`、`耗电过快`），不会把所有情况都写成「数据不足」。
+- **NativeHost 组件恢复**：写入 `.partial` 后核验 SHA256，再在同目录提升到目标路径，避免硬杀留下半文件后每次启动都报哈希错。若原组件已存在但哈希不符，则保留原件并改用已核验的 `MouseBattery.Native.recovered.dll`；7 项合成文件测试覆盖首次写入、已完成文件复用、半文件重写及损坏文件恢复。
+- **编译门禁**：`build-standalone-native.ps1` 增加 `-OutputDirectory`；`test.ps1` 先隔离构建当前 C++ 原生组件，再用它构建完整托管应用，不启动、不部署。`test.ps1` 增加 `-ArtifactRoot`，本轮输出定向到 E 盘 AgentWork。
+- **全套验证通过**：`E:\AgentWork\MouseBattery\review-20261226\test-run-final-20261226\` 保存 2026-12-26 16:38 证据：逻辑 59、IPC 18、恢复 9、看门狗 9、NativeHost 文件 7、趋势算法 17、14 张渲染图、原生 DLL 编译、完整应用编译，以及 Raw Input canary（2 只鼠标、0 失败）。隔离候选 DLL SHA256 `CFD1F60F6606015208F04EEC55B5D78B8A4B54EAE30AEE3A651ACBCA5642B326`，EXE SHA256 `2FDF5112DBEDB787EEBD2FCBF099C465D7E3DD510FF2EC61CFCB6DAB61AFFA3F`；没有部署。
+- 测试编译保留 `CS0649` 诊断（`BatterySource.Trace`、`NativeHost.Log` 在测试拆分里没有调用赋值路径）；没有编译错误或运行失败。当前改动未提交、未推送。
+
+---
+
+## 2026-12-26 15:23–15:27 正式交付与符号缓存迁出
+
+- **正式交付目录迁移**：将 `E:\Agent任务\进行中\MouseBattery\app` 迁到 `D:\Application\MouseBattery`。确认 D 盘目标不是联接点；停止旧实例后逐项复制并核对 24 个文件、13,395,986 bytes，内容与时间戳差异均为 0。两个 Run 项改为新路径，正式实例和 `hidmon.exe` 均从新路径运行；`Startup=True`，历史仍为 120 行。
+- **新位置启动证据**：15:23:54.576 `start build=4.6.0.0-FCBCBA11`，15:23:57.156 `attach-ok pid=11744`（约 2.6 秒）；看门狗 15:23:56 已接管新位置的宿主。EXE 和内嵌 DLL 哈希没有变化。
+- **旧目录残留**：Explorer 仍映射两份 `MouseBattery.Native.dll`（组件哈希前缀 `606AF3D6`、`9132CC95`），因此旧目录删除未完成。未重启 Explorer；两份文件待下次登录释放后再清除。
+- **符号缓存迁移**：`evidence\pdb` 移到 `E:\AgentWork\MouseBattery\toolchain\symbols`，5 个文件合计 19,318,646 bytes，大小差异 0，旧源目录已不存在。
+- **仓库脚本路径**：15 个脚本的 23 处硬编码更新到新正式目录/符号目录；`deploy.ps1` 的部署记录改为跟随 `$AppDirectory`。`sym-enum.ps1` 同一行有两处旧路径，按字节计数断言后替换。PowerShell 解析检查通过；当前改动未提交、未推送。
+- **验证边界**：完整 `test.ps1` 最近一次在 14:38 通过（逻辑 59 + IPC 18 + 恢复 9 + 看门狗 9 + canary）；之后仅改路径常量和交接文档，故未重复运行整套产品测试。
+
+---
+
 ## 2026-12-26（续）待决事项执行：部署 FCBCBA11、正式目录清理、工具链迁出、任务区清理
 
 - 用户对上一节末尾列出的待决事项回复「都要」，授权全部执行。

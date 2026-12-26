@@ -98,6 +98,35 @@ inline unsigned short U16(unsigned char const* p) { unsigned short v; memcpy(&v,
 inline unsigned int U32(unsigned char const* p) { unsigned int v; memcpy(&v,p,4); return v; }
 inline long long I64(unsigned char const* p) { long long v; memcpy(&v,p,8); return v; }
 
+inline bool DecodeHistory(unsigned char const* buf,size_t bytes,uint32_t expectedSeq,std::vector<HDevice>& out,uint32_t& seqOut) {
+    if(!buf || bytes<16 || (expectedSeq&1) || U32(buf)!=0x48495354u || U32(buf+4)!=expectedSeq) return false;
+    uint32_t count=U32(buf+8);
+    if(count>4) return false;
+    size_t pos=16; std::vector<HDevice> parsed;
+    for(uint32_t i=0;i<count;i++) {
+        if(pos+2>bytes) return false;
+        unsigned short kl=U16(buf+pos); pos+=2;
+        if(kl==0 || (kl%2) || pos+kl+2>bytes) return false;
+        HDevice d;
+        d.key.assign((wchar_t const*)(buf+pos),kl/2); pos+=kl;
+        unsigned short nl=U16(buf+pos); pos+=2;
+        if((nl%2) || pos+nl+4>bytes) return false;
+        d.name.assign((wchar_t const*)(buf+pos),nl/2); pos+=nl;
+        uint32_t pc=U32(buf+pos); pos+=4;
+        if(pc>1500 || pos+(size_t)pc*11>bytes) return false;
+        d.points.reserve(pc);
+        for(uint32_t j=0;j<pc;j++) {
+            HPoint p; p.ms=I64(buf+pos); int16_t pct; memcpy(&pct,buf+pos+8,2);
+            p.percent=pct; p.charging=buf[pos+10]; pos+=11;
+            if(p.percent<0 || p.percent>100) return false;
+            d.points.push_back(p);
+        }
+        std::stable_sort(d.points.begin(),d.points.end(),[](HPoint const& a,HPoint const& b){ return a.ms<b.ms; });
+        parsed.push_back(std::move(d));
+    }
+    out=std::move(parsed); seqOut=expectedSeq; return true;
+}
+
 inline bool ReadHistory(std::vector<HDevice>& out, uint32_t& seqOut) {
     HANDLE map=OpenFileMappingW(FILE_MAP_READ,FALSE,L"Local\\MouseBatteryHistory.v1");
     if(!map) return false;
@@ -106,36 +135,10 @@ inline bool ReadHistory(std::vector<HDevice>& out, uint32_t& seqOut) {
     bool ok=false;
     static unsigned char buf[96*1024];
     uint32_t seq0=*(volatile uint32_t const*)(data+4);
-    if(!(seq0&1) && U32(data)==0x48495354u) {
+    if(!(seq0&1)) {
         MemoryBarrier(); memcpy(buf,data,sizeof(buf)); MemoryBarrier();
         uint32_t seq1=*(volatile uint32_t const*)(data+4);
-        if(seq0==seq1) {
-            uint32_t count=U32(buf+8);
-            if(count<=4) {
-                size_t pos=16; bool good=true; std::vector<HDevice> parsed;
-                for(uint32_t i=0;i<count && good;i++) {
-                    HDevice d;
-                    if(pos+2>sizeof(buf)) { good=false; break; }
-                    unsigned short kl=U16(buf+pos); pos+=2;
-                    if(kl==0 || (kl%2) || pos+kl+2>sizeof(buf)) { good=false; break; }
-                    d.key.assign((wchar_t const*)(buf+pos),kl/2); pos+=kl;
-                    unsigned short nl=U16(buf+pos); pos+=2;
-                    if((nl%2) || pos+nl+4>sizeof(buf)) { good=false; break; }
-                    d.name.assign((wchar_t const*)(buf+pos),nl/2); pos+=nl;
-                    uint32_t pc=U32(buf+pos); pos+=4;
-                    if(pc>1500 || pos+(size_t)pc*11>sizeof(buf)) { good=false; break; }
-                    d.points.reserve(pc);
-                    for(uint32_t j=0;j<pc;j++) {
-                        HPoint p; p.ms=I64(buf+pos); int16_t pct; memcpy(&pct,buf+pos+8,2);
-                        p.percent=pct; p.charging=buf[pos+10]; pos+=11;
-                        d.points.push_back(p);
-                    }
-                    std::stable_sort(d.points.begin(),d.points.end(),[](HPoint const& a,HPoint const& b){ return a.ms<b.ms; });
-                    parsed.push_back(std::move(d));
-                }
-                if(good) { out=std::move(parsed); seqOut=seq0; ok=true; }
-            }
-        }
+        if(seq0==seq1) ok=DecodeHistory(buf,sizeof(buf),seq0,out,seqOut);
     }
     UnmapViewOfFile(data); CloseHandle(map); return ok;
 }
@@ -245,15 +248,17 @@ inline bool InKeep(POINT p, RECT pill, RECT rc) {
 }
 
 // ---- ETA (BatteryHub-style conservative gate) --------------------------------
-struct Eta { int state=0; double hours=0; }; // 0 insufficient, 1 ready, 2 charging
+enum EtaState { EtaInsufficient, EtaReady, EtaCharging, EtaStale, EtaTimeInvalid, EtaShortHistory, EtaLowDischarge, EtaHighDischarge, EtaNoHistory };
+struct Eta { EtaState state=EtaInsufficient; double hours=0; };
 inline bool IsOnPower(HPoint const& p) { return p.charging>=1 && p.charging<=3; }
-inline double EtaHours(std::vector<HPoint> const& pts, long long nowMs, int& state) {
-    state=0;
-    if(pts.empty()) return 0;
+inline double EtaHours(std::vector<HPoint> const& pts, long long nowMs, EtaState& state) {
+    state=EtaInsufficient;
+    if(pts.empty()) { state=EtaNoHistory; return 0; }
     HPoint latest=pts.back();
-    if(nowMs-latest.ms>3LL*3600*1000 || latest.ms>nowMs+300000) return 0;
-    if(IsOnPower(latest)) { state=2; return 0; }
-    if(latest.percent==0) { state=1; return 0; }
+    if(latest.ms>nowMs+300000) { state=EtaTimeInvalid; return 0; }
+    if(nowMs-latest.ms>3LL*3600*1000) { state=EtaStale; return 0; }
+    if(IsOnPower(latest)) { state=EtaCharging; return 0; }
+    if(latest.percent==0) { state=EtaReady; return 0; }
     size_t start=pts.size()-1;
     while(start>0) {
         HPoint const& prev=pts[start-1]; HPoint const& cur=pts[start];
@@ -262,26 +267,37 @@ inline double EtaHours(std::vector<HPoint> const& pts, long long nowMs, int& sta
         --start;
     }
     size_t samples=pts.size()-start;
-    if(samples<4) return 0;
+    if(samples<4) { state=EtaShortHistory; return 0; }
     double hours=(latest.ms-pts[start].ms)/3600000.0;
-    if(hours<2.0) return 0;
+    if(hours<2.0) { state=EtaShortHistory; return 0; }
     int drop=pts[start].percent-latest.percent;
-    if(drop<3) return 0;
+    if(drop<3) { state=EtaLowDischarge; return 0; }
     double rate=drop/hours;
-    if(rate<0.02 || rate>12.0) return 0;
+    if(rate<0.02) { state=EtaLowDischarge; return 0; }
+    if(rate>12.0) { state=EtaHighDischarge; return 0; }
     double left=latest.percent/rate;
-    if(!(left>=0.0) || left>90.0*24.0) return 0;
-    state=1; return left;
+    if(!(left>=0.0)) return 0;
+    if(left>90.0*24.0) { state=EtaLowDischarge; return 0; }
+    state=EtaReady; return left;
 }
 inline std::wstring EtaText(HDevice const& d, long long nowMs) {
-    int st=0; double hours=EtaHours(d.points,nowMs,st);
-    if(st==1) {
+    EtaState st=EtaInsufficient; double hours=EtaHours(d.points,nowMs,st);
+    if(st==EtaReady) {
         if(hours<1.0/6.0) return L"约 0 分钟";
         if(hours<1.0) return L"约 "+std::to_wstring((int)std::lround(hours*60.0))+L" 分钟";
         if(hours<48.0) return L"约 "+std::to_wstring((int)std::lround(hours))+L" 小时";
         return L"约 "+std::to_wstring((int)std::lround(hours/24.0))+L" 天";
     }
-    return L"数据不足";
+    switch(st) {
+        case EtaCharging: return L"正在充电";
+        case EtaStale: return L"读数过旧";
+        case EtaTimeInvalid: return L"时间异常";
+        case EtaShortHistory: return L"记录较少";
+        case EtaLowDischarge: return L"耗电太慢";
+        case EtaHighDischarge: return L"耗电过快";
+        case EtaNoHistory: return L"暂无记录";
+        default: return L"数据不足";
+    }
 }
 inline std::wstring LastChargeText(HDevice const& d) {
     for(size_t i=d.points.size();i>0;i--) if(IsOnPower(d.points[i-1])) return FormatTime(d.points[i-1].ms,L"%02d-%02d %02d:%02d",true);
@@ -292,6 +308,12 @@ inline bool Connected(HPoint const& a, HPoint const& b) {
     if(b.ms-a.ms>GapBreakMs) return false;
     if(std::abs(b.percent-a.percent)>MaxJumpPct) return false;
     return true;
+}
+inline size_t ConnectedSegmentEnd(std::vector<HPoint> const& points,size_t start) {
+    if(start>=points.size()) return start;
+    size_t end=start+1;
+    while(end<points.size() && Connected(points[end-1],points[end])) end++;
+    return end;
 }
 
 // ---- drawing primitives ------------------------------------------------------
@@ -459,15 +481,14 @@ inline void PaintNow(Gdiplus::Graphics& gfx, float s, float pad, int W, int H, b
             auto Y=[&](int pct) -> float { return (float)(sy+sh-(double)pct/100.0*sh); };
             size_t i=0, n=g.mini.size();
             while(i<n) {
-                size_t j=i+1;
-                while(j<n && Connected(g.mini[j-1],g.mini[j])) j++;
+                size_t j=ConnectedSegmentEnd(g.mini,i);
                 if(j-i>=2) {
                     std::vector<Gdiplus::PointF> poly;
                     for(size_t k=i;k<j;k++) poly.push_back(Gdiplus::PointF(X(g.mini[k].ms),Y(g.mini[k].percent)));
                     Gdiplus::GraphicsPath area; std::vector<Gdiplus::PointF> ap=poly;
                     ap.push_back(Gdiplus::PointF(poly.back().X,sy+sh)); ap.push_back(Gdiplus::PointF(poly.front().X,sy+sh));
                     area.AddLines(ap.data(),(INT)ap.size()); area.CloseFigure();
-                    Gdiplus::SolidBrush fill(Gp(WithAlphaA(identity,26))); gfx.FillPath(&fill,&area);
+                    Gdiplus::SolidBrush fill(Gp(WithAlphaA(identity,14))); gfx.FillPath(&fill,&area);
                     for(size_t k=i+1;k<j;k++) {
                         bool chg=Charging(g.mini[k-1])||Charging(g.mini[k]);
                         Gdiplus::Pen pen(Gp(chg?CatGreen(light):identity),2.0f*s);
@@ -516,8 +537,8 @@ inline void PaintChart(Gdiplus::Graphics& gfx, float s, float pad, int W, int H,
     }
     {
         wchar_t const* rl[3]={L"24 小时",L"7 天",L"30 天"};
-        Gdiplus::Font rf(L"Microsoft YaHei UI",10.0f*s,Gdiplus::FontStyleRegular,Gdiplus::UnitPixel);
-        Gdiplus::Font rb(L"Microsoft YaHei UI",10.0f*s,Gdiplus::FontStyleBold,Gdiplus::UnitPixel);
+        Gdiplus::Font rf(L"Microsoft YaHei UI",11.0f*s,Gdiplus::FontStyleRegular,Gdiplus::UnitPixel);
+        Gdiplus::Font rb(L"Microsoft YaHei UI",11.0f*s,Gdiplus::FontStyleBold,Gdiplus::UnitPixel);
         g.rangeRects.clear();
         for(int i=0;i<3;i++) {
             float rx=88*s+i*46*s, ry=15*s, rw=44*s, rh=20*s;
@@ -531,19 +552,43 @@ inline void PaintChart(Gdiplus::Graphics& gfx, float s, float pad, int W, int H,
     }
     // ---- device chips: pill toggles; hover + hand cursor make them read as buttons
     g.chipRects.clear();
-    float chipH=15*s;
+    float chipH=16*s;
     float cy=40*s;
     {
         float cx=pad;
+        float gap=4*s;
+        bool twoDevices=g.devices.size()==2;
         Gdiplus::Font rf(L"Microsoft YaHei UI",9.5f*s,Gdiplus::FontStyleRegular,Gdiplus::UnitPixel);
         Gdiplus::Font bf(L"Microsoft YaHei UI",9.5f*s,Gdiplus::FontStyleBold,Gdiplus::UnitPixel);
+        float slotW[2]={0.0f,0.0f};
+        if(twoDevices) {
+            float need[2];
+            for(size_t i=0;i<2;i++) {
+                Gdiplus::Font& f=g.devices[i].name==g.selName?bf:rf;
+                need[i]=Width(gfx,g.devices[i].name,f)+18*s;
+            }
+            float available=right-pad-gap;
+            if(need[0]+need[1]<=available) { slotW[0]=need[0]; slotW[1]=need[1]; }
+            else {
+                size_t shortIndex=need[0]<=need[1]?0:1, longIndex=1-shortIndex;
+                slotW[shortIndex]=std::min(need[shortIndex],available*0.5f);
+                slotW[longIndex]=available-slotW[shortIndex];
+            }
+        }
         for(size_t i=0;i<g.devices.size();i++) {
             bool sel=g.devices[i].name==g.selName;
             Gdiplus::Font& f=sel?bf:rf;
-            std::wstring nm=Ellipsize(gfx,g.devices[i].name,f,right-pad-18*s);
-            float tw=Width(gfx,nm,f);
-            float total=tw+18*s;
-            if(cx>pad && cx+total>right) { cx=pad; cy+=chipH+2*s; }
+            float total=0.0f;
+            std::wstring nm;
+            if(twoDevices) {
+                cx=pad+(i==0?0.0f:slotW[0]+gap);
+                nm=Ellipsize(gfx,g.devices[i].name,f,slotW[i]-18*s);
+                total=slotW[i];
+            } else {
+                nm=Ellipsize(gfx,g.devices[i].name,f,right-pad-18*s);
+                total=Width(gfx,nm,f)+18*s;
+                if(cx>pad && cx+total>right) { cx=pad; cy+=chipH+2*s; }
+            }
             if(sel) FillRound(gfx,cx,cy,total,chipH,8*s,WithAlphaA(CatAccent(light),26));
             else if(g.hoverChip==(int)i) FillRound(gfx,cx,cy,total,chipH,8*s,WithAlphaA(CatText(light),16));
             Color dc=sel?CatAccent(light):CatSubtext(light);
@@ -552,18 +597,19 @@ inline void PaintChart(Gdiplus::Graphics& gfx, float s, float pad, int W, int H,
             Text(gfx,nm,f,cx+14*s,cy+1.5f*s,sel?CatAccent(light):CatSubtext(light));
             RectF r; r.l=cx-2*s; r.t=cy-2*s; r.r=cx+total+2*s; r.b=cy+chipH+2*s;
             g.chipRects.push_back(r);
-            cx+=total+4*s;
+            if(!twoDevices) cx+=total+gap;
         }
     }
-    // The summary line is the page headline and sits above the plot. The row
-    // under it carries "最近充电 · 续航" and doubles as the hover read-out row.
-    float headY=cy+chipH+5*s;
-    g.captionY=cy+chipH+23*s;
-    Gdiplus::Font small(L"Microsoft YaHei UI",10.0f*s,Gdiplus::FontStyleRegular,Gdiplus::UnitPixel);
-    Gdiplus::Font tiny(L"Microsoft YaHei UI",9.5f*s,Gdiplus::FontStyleRegular,Gdiplus::UnitPixel);
-    float left=pad+30*s, top=g.captionY+18*s, bottom=212*s;
+    // Keep the hero summary and two detail columns on a shared vertical grid.
+    float headY=cy+chipH+2*s;
+    g.captionY=cy+chipH+54*s;
+    Gdiplus::Font small(L"Microsoft YaHei UI",10.5f*s,Gdiplus::FontStyleRegular,Gdiplus::UnitPixel);
+    Gdiplus::Font tiny(L"Microsoft YaHei UI",10.0f*s,Gdiplus::FontStyleRegular,Gdiplus::UnitPixel);
+    float left=pad+30*s, top=g.captionY+33*s, bottom=212*s;
     float plotW=right-left, plotH=bottom-top;
     g.plot.l=left; g.plot.t=top; g.plot.r=right; g.plot.b=bottom;
+    FillRound(gfx,pad,g.captionY-2*s,(float)W-2*pad,27*s,7*s,WithAlphaA(CatAccent(light),14));
+    StrokeRound(gfx,pad+0.5f*s,g.captionY-1.5f*s,(float)W-2*pad-1*s,26*s,7*s,WithAlphaA(CatBorder(light),90),0.75f*s);
     // hover caption
     if(g.hover && g.drawCaption) {
         int idx=HoverIndex();
@@ -587,7 +633,8 @@ inline void PaintChart(Gdiplus::Graphics& gfx, float s, float pad, int W, int H,
         long long t=g.rangeStart+span*i/4;
         float x=left+plotW*i/4.0f;
         Gdiplus::StringAlignment al=i==0?Gdiplus::StringAlignmentNear:(i==4?Gdiplus::StringAlignmentFar:Gdiplus::StringAlignmentCenter);
-        Text(gfx,TimeLabel(t,withDate),tiny,x,bottom+4*s,CatSubtext(light),al);
+        std::wstring label=g.tab==1?(i==0?L"昨日":i==4?L"现在":TimeLabel(t,false)):TimeLabel(t,withDate);
+        Text(gfx,label,tiny,x,bottom+4*s,CatSubtext(light),al);
     }
     // curve
     Color green=CatGreen(light);
@@ -596,8 +643,7 @@ inline void PaintChart(Gdiplus::Graphics& gfx, float s, float pad, int W, int H,
         auto Y=[&](int pct) -> float { return (float)(bottom-(double)pct/100.0*plotH); };
         size_t i=0, n=g.visible.size();
         while(i<n) {
-            size_t j=i+1;
-            while(j<n && Connected(g.visible[j-1],g.visible[j])) j++;
+            size_t j=ConnectedSegmentEnd(g.visible,i);
             if(j-i>=2) {
                 std::vector<Gdiplus::PointF> poly;
                 for(size_t k=i;k<j;k++) poly.push_back(Gdiplus::PointF(X(g.visible[k].ms),Y(g.visible[k].percent)));
@@ -607,7 +653,7 @@ inline void PaintChart(Gdiplus::Graphics& gfx, float s, float pad, int W, int H,
                     ap.push_back(Gdiplus::PointF(poly.back().X,bottom));
                     ap.push_back(Gdiplus::PointF(poly.front().X,bottom));
                     area.AddLines(ap.data(),(INT)ap.size()); area.CloseFigure();
-                    Gdiplus::SolidBrush fill(Gp(WithAlphaA(identity,26)));
+                    Gdiplus::SolidBrush fill(Gp(WithAlphaA(identity,14)));
                     gfx.FillPath(&fill,&area);
                 }
                 for(size_t k=i+1;k<j;k++) {
@@ -631,39 +677,48 @@ inline void PaintChart(Gdiplus::Graphics& gfx, float s, float pad, int W, int H,
         Text(gfx,msg,small,(left+right)/2.0f,(top+bottom)/2.0f-12*s,CatSubtext(light),Gdiplus::StringAlignmentCenter);
         Text(gfx,L"数据从开启记录后开始积累",tiny,(left+right)/2.0f,(top+bottom)/2.0f+3*s,WithAlphaA(CatSubtext(light),215),Gdiplus::StringAlignmentCenter);
     }
-    // key takeaway line (the emphasis of the chart page)
+    // Keep the current battery value close to the "now" page's hero size. The
+    // selected range summary shares a fixed right edge for all three lines.
     HDevice const* dev=nullptr;
     int si=SelectedIndex(); if(si>=0) dev=&g.devices[si];
-    std::wstring line1;
+    float maxW=(float)W-2*pad;
+    Gdiplus::Font metric(L"Segoe UI",40.0f*s,Gdiplus::FontStyleBold,Gdiplus::UnitPixel);
+    Gdiplus::Font unit(L"Segoe UI",15.0f*s,Gdiplus::FontStyleRegular,Gdiplus::UnitPixel);
+    Gdiplus::Font rangeLabel(L"Microsoft YaHei UI",10.0f*s,Gdiplus::FontStyleRegular,Gdiplus::UnitPixel);
+    Gdiplus::Font deltaFont(L"Microsoft YaHei UI",12.5f*s,Gdiplus::FontStyleBold,Gdiplus::UnitPixel);
     if(hasData) {
         int a=g.visible.front().percent, b=g.visible.back().percent, d=b-a;
-        std::wstring range=g.tab==1?L"24 小时":g.tab==2?L"过去 7 天":L"过去 30 天";
+        std::wstring current=std::to_wstring(b);
         std::wstring delta=d<0?L"掉 "+std::to_wstring(-d)+L"%":d>0?L"升 "+std::to_wstring(d)+L"%":L"持平";
-        line1=range+L"："+std::to_wstring(a)+L"% → "+std::to_wstring(b)+L"%，"+delta;
-    } else line1=L"记录还太少";
-    float maxW=(float)W-2*pad;
-    // The takeaway is the page's emphasis (bold). If it still does not fit,
-    // step the size down a little before resorting to an ellipsis.
-    float sumSize=11.5f;
-    while(sumSize>10.0f) {
-        Gdiplus::Font probe(L"Microsoft YaHei UI",sumSize*s,Gdiplus::FontStyleBold,Gdiplus::UnitPixel);
-        if(Width(gfx,line1,probe)<=maxW) break;
-        sumSize-=0.5f;
+        bool warnYellow=b>10 && b<=20, warnRed=b<=10;
+        Color valueColor=warnRed?CatCritInk(light):warnYellow?CatWarnInk(light):identity;
+        Text(gfx,current,metric,pad,headY-2*s,valueColor);
+        float currentW=Width(gfx,current,metric);
+        Text(gfx,L"%",unit,pad+currentW+5*s,headY+22*s,CatSubtext(light));
+        float summaryRight=right;
+        std::wstring label=g.tab==1?L"24 小时变化":g.tab==2?L"7 天变化":L"30 天变化";
+        Text(gfx,label,rangeLabel,summaryRight,headY+10*s,CatSubtext(light),Gdiplus::StringAlignmentFar);
+        Color deltaColor=d>0?CatGreen(light):CatSubtext(light);
+        Text(gfx,delta,deltaFont,summaryRight,headY+27*s,deltaColor,Gdiplus::StringAlignmentFar);
+    } else {
+        Gdiplus::Font emptyFont(L"Microsoft YaHei UI",18.0f*s,Gdiplus::FontStyleBold,Gdiplus::UnitPixel);
+        Text(gfx,L"记录还太少",emptyFont,pad,headY,CatSubtext(light));
     }
-    Gdiplus::Font takeaway(L"Microsoft YaHei UI",sumSize*s,Gdiplus::FontStyleBold,Gdiplus::UnitPixel);
-    if(Width(gfx,line1,takeaway)>maxW) {
-        size_t n=line1.size(); while(n>1 && Width(gfx,line1.substr(0,n)+L"…",takeaway)>maxW) n--; line1=line1.substr(0,n)+L"…";
-    }
-    Text(gfx,line1,takeaway,pad,headY,WithAlphaA(CatText(light),238));
-    // quiet secondary line: 最近充电 + 续航. It shares its row with the hover
-    // read-out, so it is skipped while the pointer is over the plot.
+    // Equal-width stacked columns align both labels and values independently.
     if(!g.hover) {
-        std::wstring l2=L"最近充电 "+(dev?LastChargeText(*dev):std::wstring(L"暂无"))+L" · 续航 "+(dev?EtaText(*dev,nowMs):std::wstring(L"数据不足"));
-        Gdiplus::Font f2(L"Microsoft YaHei UI",9.5f*s,Gdiplus::FontStyleRegular,Gdiplus::UnitPixel);
-        if(Width(gfx,l2,f2)>maxW) {
-            size_t n=l2.size(); while(n>1 && Width(gfx,l2.substr(0,n)+L"…",f2)>maxW) n--; l2=l2.substr(0,n)+L"…";
-        }
-        Text(gfx,l2,f2,pad,g.captionY,CatSubtext(light));
+        Gdiplus::Font label(L"Microsoft YaHei UI",9.5f*s,Gdiplus::FontStyleRegular,Gdiplus::UnitPixel);
+        Gdiplus::Font value(L"Microsoft YaHei UI",11.0f*s,Gdiplus::FontStyleBold,Gdiplus::UnitPixel);
+        std::wstring charge=dev?LastChargeText(*dev):std::wstring(L"暂无");
+        std::wstring eta=dev?EtaText(*dev,nowMs):std::wstring(L"数据不足");
+        float half=maxW*0.5f, colInset=10*s, colW=half-2*colInset, rightCol=pad+half+colInset;
+        charge=Ellipsize(gfx,charge,value,colW);
+        eta=Ellipsize(gfx,eta,value,colW);
+        Text(gfx,L"最近充电",label,pad+colInset,g.captionY,CatSubtext(light));
+        Text(gfx,charge,value,pad+colInset,g.captionY+12*s,CatText(light));
+        Text(gfx,L"续航",label,rightCol,g.captionY,CatSubtext(light));
+        Text(gfx,eta,value,rightCol,g.captionY+12*s,CatText(light));
+        Gdiplus::Pen divider(Gp(WithAlphaA(CatBorder(light),120)),0.75f*s);
+        gfx.DrawLine(&divider,pad+half,g.captionY+3*s,pad+half,g.captionY+22*s);
     }
 }
 

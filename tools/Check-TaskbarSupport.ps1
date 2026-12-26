@@ -3,7 +3,7 @@
 $ErrorActionPreference = 'Continue'
 $expected = '8018ECDB6BE4C1BCA8F9E3FAC57E75447EC24D26BB71D164E4DBA18551DD5F5B'
 $dll = Join-Path $env:SystemRoot 'System32\taskbar.dll'
-$app = 'E:\Agent任务\进行中\MouseBattery\app'
+$app = 'D:\Application\MouseBattery'
 
 Write-Output '==== Windows 版本 ===='
 $os = Get-CimInstance Win32_OperatingSystem

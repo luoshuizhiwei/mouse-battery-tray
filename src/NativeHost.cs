@@ -55,6 +55,27 @@ internal sealed class NativeHost : IDisposable {
     internal string Status="等待任务栏";
     internal uint StopResult;
 
+    private static string HashFile(string path) {
+        using(var sha=SHA256.Create()) using(var file=File.OpenRead(path)) return BitConverter.ToString(sha.ComputeHash(file)).Replace("-","");
+    }
+    internal static string EnsureNativeComponentFile(string directory,string nativeHash,byte[] bytes) {
+        string path=Path.Combine(directory,"MouseBattery.Native.dll");
+        string loadPath=path;
+        if(File.Exists(path) && HashFile(path)!=nativeHash)
+            loadPath=Path.Combine(directory,"MouseBattery.Native.recovered.dll");
+        if(!File.Exists(loadPath)) {
+            string staging=loadPath+".partial";
+            using(var file=new FileStream(staging,FileMode.Create,FileAccess.Write,FileShare.None)) {
+                file.Write(bytes,0,bytes.Length);
+                file.Flush();
+            }
+            if(HashFile(staging)!=nativeHash) throw new IOException("应用内部组件写入后校验失败："+staging);
+            File.Move(staging,loadPath);
+        }
+        if(HashFile(loadPath)!=nativeHash) throw new IOException("应用内部组件校验失败："+loadPath);
+        return loadPath;
+    }
+
     internal NativeHost() {
         string taskbar=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),"taskbar.dll");
         string hash;
@@ -66,14 +87,8 @@ internal sealed class NativeHost : IDisposable {
         using(var sha=SHA256.Create()) nativeHash=BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-","");
         string directory=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"components",nativeHash);
         Directory.CreateDirectory(directory);
-        string path=Path.Combine(directory,"MouseBattery.Native.dll");
-        if(File.Exists(path)) {
-            using(var sha=SHA256.Create()) using(var file=File.OpenRead(path)) {
-                if(BitConverter.ToString(sha.ComputeHash(file)).Replace("-","")!=nativeHash) throw new IOException("应用内部组件校验失败："+path);
-            }
-        } else using(var file=new FileStream(path,FileMode.CreateNew,FileAccess.Write)) file.Write(bytes,0,bytes.Length);
-        dllPath=path;
-        library=LoadLibraryEx(path,IntPtr.Zero,0x100|0x800);
+        dllPath=EnsureNativeComponentFile(directory,nativeHash,bytes);
+        library=LoadLibraryEx(dllPath,IntPtr.Zero,0x100|0x800);
         if(library==IntPtr.Zero) throw new Win32Exception();
         // Support gate lives in the native probe now: a known profile answers
         // from the static table, an unknown build runs the pattern-based

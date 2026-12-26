@@ -8,7 +8,7 @@
   退出码：0 完成（含预览）；1 目录或文件无法评估，尚未删除任何东西；2 部分路径删不掉（被占用），其余已删。
 #>
 param(
-    [string]$AppDirectory='E:\Agent任务\进行中\MouseBattery\app',
+    [string]$AppDirectory='D:\Application\MouseBattery',
     [ValidateRange(1,20)][int]$KeepPrev=3,
     [switch]$Apply
 )

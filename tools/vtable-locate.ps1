@@ -1,4 +1,4 @@
-param([string]$DllPath = 'C:\Windows\System32\taskbar.dll', [string]$PdbDir = 'E:\Agent任务\进行中\MouseBattery\evidence\pdb')
+param([string]$DllPath = 'C:\Windows\System32\taskbar.dll', [string]$PdbDir = 'E:\AgentWork\MouseBattery\toolchain\symbols')
 $ErrorActionPreference = 'Stop'
 
 Add-Type -TypeDefinition @'

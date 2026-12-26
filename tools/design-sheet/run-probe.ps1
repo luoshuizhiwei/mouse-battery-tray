@@ -1,7 +1,7 @@
 param(
-  [string]$AppExe = 'E:\Agent任务\进行中\MouseBattery\app\MouseBattery.exe',
+  [string]$AppExe = 'D:\Application\MouseBattery\MouseBattery.exe',
   [string]$Probe = 'E:\Agent任务\进行中\MouseBattery\robust-v3.2\candidate-v411\AppearanceProbe.exe',
-  [string]$StatusLog = 'E:\Agent任务\进行中\MouseBattery\app\data\status.txt'
+  [string]$StatusLog = 'D:\Application\MouseBattery\data\status.txt'
 )
 $ErrorActionPreference = 'Stop'
 $running = Get-Process MouseBattery -ErrorAction SilentlyContinue

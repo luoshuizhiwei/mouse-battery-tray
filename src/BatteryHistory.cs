@@ -7,7 +7,8 @@ using System.Text;
 namespace MouseBattery {
 // Per-device battery history. Records only real readings, never estimates, and
 // never interpolates: a point is written when the level or charging state
-// changes, or on a 30-minute heartbeat while the level is steady. The file is
+// changes, or on a 30-minute heartbeat while the level is steady. A level jump
+// of ten points or more must repeat once before it enters history. The file is
 // kept at a bounded size (30 days / 1500 points per device) so history cannot
 // grow without limit, and it is written atomically so a hard kill never leaves
 // a half-written row that a later load would have to distrust.
@@ -24,6 +25,8 @@ internal sealed class BatteryHistory {
         public long LastMs;
         public int LastPercent;
         public int LastCharging;
+        public bool HasPendingJump;
+        public int PendingPercent, PendingCharging;
     }
     sealed class Point { public long Ms; public int Percent; public int Charging; }
 
@@ -86,6 +89,13 @@ internal sealed class BatteryHistory {
             if(d.Points.Count>0) {
                 var last=d.Points[d.Points.Count-1];
                 bool changed=last.Percent!=r.Percent||last.Charging!=charging;
+                if(last.Percent!=r.Percent && System.Math.Abs(last.Percent-r.Percent)>=10) {
+                    if(!d.HasPendingJump || d.PendingPercent!=r.Percent || d.PendingCharging!=charging) {
+                        d.HasPendingJump=true; d.PendingPercent=r.Percent; d.PendingCharging=charging;
+                        continue;
+                    }
+                }
+                d.HasPendingJump=false;
                 if(!changed && nowMs-last.Ms<HeartbeatMs) continue; // dedupe + heartbeat
             }
             d.Points.Add(new Point{Ms=nowMs,Percent=r.Percent,Charging=charging});

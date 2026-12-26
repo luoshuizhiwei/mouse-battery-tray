@@ -10,7 +10,7 @@
 #>
 param(
     [Parameter(Mandatory=$true)][string]$Candidate,
-    [string]$AppDirectory='E:\Agent任务\进行中\MouseBattery\app',
+    [string]$AppDirectory='D:\Application\MouseBattery',
     [string]$Handoff='docs\handoff\current.md',
     [ValidateRange(1,20)][int]$KeepPrev=3,
     [switch]$NoPrune,
@@ -128,7 +128,7 @@ Write-Host "pid       : $pid2"
 Write-Host "status    : $native"
 
 # 5) deploy record
-$record='E:\Agent任务\进行中\MouseBattery\deploy-record.txt'
+$record=Join-Path $AppDirectory 'deploy-record.txt'
 $stamp=(Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
 Add-Content -LiteralPath $record -Value ("{0} version={1} exe={2} prev={3} pid={4}" -f $stamp,$version,$newHash,$oldHash,$pid2) -Encoding UTF8
 

@@ -1,6 +1,6 @@
 param(
   [string]$Candidate = 'E:\Agent任务\进行中\MouseBattery\robust-v3.2\candidate-v411\MouseBattery.exe',
-  [string]$App = 'E:\Agent任务\进行中\MouseBattery\app\MouseBattery.exe',
+  [string]$App = 'D:\Application\MouseBattery\MouseBattery.exe',
   [string]$OutDir = 'E:\Agent任务\进行中\MouseBattery\design-sheet\settings',
   [int]$WaitMs = 1600
 )
@@ -55,6 +55,6 @@ finally {
   Stop-Resident $Candidate
   Start-Process $App -ArgumentList '--background' -WindowStyle Hidden
   Start-Sleep -Seconds 4
-  $tail = (Get-Content 'E:\Agent任务\进行中\MouseBattery\app\data\status.txt' -Tail 2) -join ' / '
+  $tail = (Get-Content 'D:\Application\MouseBattery\data\status.txt' -Tail 2) -join ' / '
   Write-Output ('production restored: ' + $tail)
 }

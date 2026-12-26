@@ -57,7 +57,7 @@ New-Item -ItemType Directory -Force -Path $hsDir | Out-Null
 $cells = Join-Path $runDir 'cells.csv'
 Set-Content -LiteralPath $cells -Value "T-DWELL,85,0,1,1,2,PRO X 2 DEX,1,0" -Encoding ASCII
 
-$app = 'E:\Agent任务\进行中\MouseBattery\app\MouseBattery.exe'
+$app = 'D:\Application\MouseBattery\MouseBattery.exe'
 $hostExe = 'E:\Agent任务\进行中\MouseBattery\design-sheet\bin\SheetHost.exe'
 $orig = [System.Windows.Forms.Cursor]::Position
 $proc = $null

@@ -83,6 +83,31 @@ internal static class Tests {
         Check(history.PointCount("unit-prox")==2,"a changed level records immediately");
         history.Record(new[]{hReading},3000+BatteryHistory.HeartbeatMs+1);
         Check(history.PointCount("unit-prox")==3,"a steady level still gets a 30-minute heartbeat");
+        var jumpDir=Path.Combine(histRoot,"jump"); Directory.CreateDirectory(jumpDir);
+        var jump=new BatteryHistory(jumpDir); jump.Load();
+        jump.Record(new[]{hReading},1000);
+        var jumpTo85=BatteryReading.Parse(new byte[]{85,4,0,0},"PRO X 2 DEX","unit-prox","2.4G");
+        jump.Record(new[]{jumpTo85},2000);
+        Check(jump.PointCount("unit-prox")==1,"a ten-point jump is held for confirmation");
+        jump.Record(new[]{jumpTo85},3000);
+        Check(jump.PointCount("unit-prox")==2,"a repeated ten-point jump is recorded");
+        var spikeDir=Path.Combine(histRoot,"jump-spike"); Directory.CreateDirectory(spikeDir);
+        var spike=new BatteryHistory(spikeDir); spike.Load(); spike.Record(new[]{hReading},1000);
+        spike.Record(new[]{BatteryReading.Parse(new byte[]{70,4,0,0},"PRO X 2 DEX","unit-prox","2.4G")},2000);
+        spike.Record(new[]{hReading},3000);
+        Check(spike.PointCount("unit-prox")==1,"a one-poll jump that returns to baseline is discarded");
+        var movingDir=Path.Combine(histRoot,"jump-moving"); Directory.CreateDirectory(movingDir);
+        var moving=new BatteryHistory(movingDir); moving.Load(); moving.Record(new[]{hReading},1000);
+        moving.Record(new[]{BatteryReading.Parse(new byte[]{80,4,0,0},"PRO X 2 DEX","unit-prox","2.4G")},2000);
+        var jumpTo79=BatteryReading.Parse(new byte[]{79,4,0,0},"PRO X 2 DEX","unit-prox","2.4G");
+        moving.Record(new[]{jumpTo79},3000);
+        Check(moving.PointCount("unit-prox")==1,"a changing jump candidate must restart confirmation");
+        moving.Record(new[]{jumpTo79},4000);
+        Check(moving.PointCount("unit-prox")==2,"the replacement jump candidate is recorded after repetition");
+        var chargingDir=Path.Combine(histRoot,"jump-charging"); Directory.CreateDirectory(chargingDir);
+        var charging=new BatteryHistory(chargingDir); charging.Load(); charging.Record(new[]{hReading},1000);
+        charging.Record(new[]{BatteryReading.Parse(new byte[]{95,4,1,0},"PRO X 2 DEX","unit-prox","2.4G")},2000);
+        Check(charging.PointCount("unit-prox")==2,"a charging-state change is recorded immediately");
         // Prune only runs when a new point is added; a point 30 days older than
         // the new reading is dropped on that same add.
         var pruneDir=Path.Combine(histRoot,"prune"); Directory.CreateDirectory(pruneDir);
