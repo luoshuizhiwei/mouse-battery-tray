@@ -271,20 +271,28 @@ internal sealed class DisplayState {
         if(j>=0) return path.Substring(Math.Min(j+4,path.Length),Math.Min(4,Math.Max(0,path.Length-(j+4))));
         return path;
     }
+    // A reading younger than FreshMs is shown as-is. Older readings - a mouse
+    // that went to sleep, a receiver that stopped answering - stay on the pill
+    // but dimmed, because a glance at the taskbar should still tell the last
+    // known level. Only HideMs without any answer, or a device-tree change that
+    // proves the device is gone (Missing), retires it.
+    internal const long FreshMs=15000;
+    internal const long HideMs=900000;
     View DisplayedView(long nowMs) {
         View v;
-        // A device that just failed (unplugged / went to sleep) must yield at once:
-        // the 15 s freshness window otherwise keeps a dead mouse on the pill.
-        if(ActiveKey!=null && devices.TryGetValue(ActiveKey,out v) && nowMs-v.LastSuccessMs<15000 && !v.Failed && !v.Missing) return v;
+        if(ActiveKey!=null && devices.TryGetValue(ActiveKey,out v) && !v.Missing && nowMs-v.LastSuccessMs<HideMs) return v;
         View best=null;
         foreach(var kv in devices) {
             var x=kv.Value;
-            if(x.Last!=null && !x.Missing && nowMs-x.LastSuccessMs<15000 && (best==null || x.LastSuccessMs>=best.LastSuccessMs)) best=x;
+            if(x.Last!=null && !x.Missing && nowMs-x.LastSuccessMs<HideMs && (best==null || x.LastSuccessMs>=best.LastSuccessMs)) best=x;
         }
         return best;
     }
     internal BatteryReading Displayed(long nowMs) { var v=DisplayedView(nowMs); return v!=null ? v.Last : null; }
-    internal bool DisplayedFailed(long nowMs) { var v=DisplayedView(nowMs); return v!=null && v.Failed; }
+    internal bool DisplayedFailed(long nowMs) {
+        var v=DisplayedView(nowMs);
+        return v!=null && (v.Failed || nowMs-v.LastSuccessMs>=FreshMs);
+    }
     internal bool Visible(long nowMs) { return Displayed(nowMs)!=null; }
     // Line 0 names the displayed device for the native card; line 1 carries the
     // idle companion so the hover card can list every mouse it knows. Line 2

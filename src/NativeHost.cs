@@ -43,6 +43,7 @@ internal sealed class NativeHost : IDisposable {
     long nextRetry;
     long staleSince;
     int retryDelay;
+    int profileFails; // consecutive profile refusals since the last taskbar handover
     bool attached,healthStale,taskbarMissing;
     internal bool Frozen; // heartbeat stopped long enough that the pill is dead
     internal Action<string> Log;
@@ -149,7 +150,7 @@ internal sealed class NativeHost : IDisposable {
         }
         if(taskbarMissing) {taskbarMissing=false;Note("taskbar-back");}
         uint pid;GetWindowThreadProcessId(taskbar,out pid);
-        if(healthPid!=pid) {Note("taskbar-pid "+healthPid+"->"+pid);ResetHealth();healthPid=pid;attached=false;retryDelay=0;nextRetry=0;}
+        if(healthPid!=pid) {Note("taskbar-pid "+healthPid+"->"+pid);ResetHealth();healthPid=pid;attached=false;retryDelay=0;nextRetry=0;profileFails=0;}
         uint owner;uint state=ReadHealth(out owner);
         // Harvest the background attempt instead of blocking here.
         bool done;
@@ -186,7 +187,18 @@ internal sealed class NativeHost : IDisposable {
             Status="任务栏胶囊心跳停止 "+((timer.ElapsedMilliseconds-staleSince)/1000)+"s | "+Status;
             Note("frozen stale="+((timer.ElapsedMilliseconds-staleSince)/1000)+"s");
         }
-        if(state==4) throw new NotSupportedException("任务栏组件初始化失败："+Status);
+        if(state==4) {
+            // The worker refused the profile. Right after an Explorer restart
+            // the task band is still being built, so the runtime chain probe
+            // can miss for a few seconds; that used to degrade the tool for
+            // good on the first miss. Retry with backoff, then give up.
+            attached=false;
+            profileFails++;
+            retryDelay=retryDelay==0 ? 2000 : Math.Min(retryDelay*2,30000);
+            nextRetry=timer.ElapsedMilliseconds+retryDelay;
+            Note("profile-retry attempt="+profileFails+" retry="+retryDelay+"ms");
+            if(profileFails>=4) throw new NotSupportedException("任务栏组件初始化失败："+Status);
+        } else profileFails=0;
     }
 
     public void Dispose() {

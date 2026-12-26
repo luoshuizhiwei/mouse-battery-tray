@@ -84,6 +84,21 @@ namespace {
 //                 displacements and still reading site+0x1E8, so that data
 //                 offset is compiler-confirmed unchanged)
 //   siteVtable  = CTaskBand ITaskListWndSite table @ 0x1D2C28
+//  - 2266549620 (0x8718CD74): 26100.10248 (KB5135565/KB5135566/KB5137299
+//    installed 2026-12-09; Explorer only picked the new image up when it
+//    restarted 2026-12-11 09:14, which is when the pill disappeared).
+//    Taskbar.pdb WAS on msdl this time (GUID 786A3A16…), so every RVA below is
+//    symbol-derived and then byte-verified:
+//   FrameHeight = TaskbarHost::FrameHeight @ 0xAC1A4 (was 0xAC1B4; body
+//                 identical, element offset still 0x10)
+//   Decref      = std::_Ref_count_base::_Decref @ 0x38170 (unchanged)
+//   GetHost     = 0x6A520 (unchanged; slot 4 of the site table, body
+//                 byte-identical modulo the one call displacement, still reads
+//                 site+0x1E8). CTaskBand::GetTaskbarHost at 0x1222A0 is a
+//                 different signature (returns a pointer) and is NOT the entry
+//                 the dispatch needs.
+//   siteVtable  = CTaskBand ITaskListWndSite table @ 0x1D3C28 (was 0x1D2C28;
+//                 the 34 slots match the 10068 table one-for-one)
 // History: the initial 3222852627 profile pointed GetHost at 0xF9C40, an
 // unrelated r11-dependent routine, and crashed AV at +0x23 on first dispatch.
 bool InitializeProfile(); // defined below with the profile table
@@ -327,21 +342,33 @@ bool CheckProfile(bool apply,DWORD* stampOut,DWORD* imageOut,DWORD* checkOut) {
     auto dos=(IMAGE_DOS_HEADER*)base;
     auto nt=(IMAGE_NT_HEADERS64*)(base+dos->e_lfanew);
     DWORD stamp=nt->FileHeader.TimeDateStamp,image=nt->OptionalHeader.SizeOfImage,check=nt->OptionalHeader.CheckSum;
-    bool match=(stamp==1047610018 && image==3276800 && check==3363986);
-    if(match && apply) {
-        g_siteVtable=base+1911848;
-        g_getHost=(GetHostFn)(base+435488);
-        g_frameHeight=(FrameHeightFn)(base+704948);
-        g_decref=(DecrefFn)(base+229744);
+    // Rows are {stamp,image,check,site,host,frame,decref}; RVAs are relative to
+    // the loaded image. The two prologue guards run for every row, so a
+    // mis-keyed triplet degrades instead of dispatching into the wrong code.
+    struct Row {DWORD stamp,image,check,site,host,frame,decref;};
+    static const Row rows[]={
+        {1047610018,3276800,3363986,1911848,435488,704948,229744}, // 26100.10068
+        {2266549620,3280896,3350145,1915944,435488,704932,229744}, // 26100.10248
+    };
+    bool match=false;
+    for(auto const& row:rows) {
+        if(stamp!=row.stamp || image!=row.image || check!=row.check) continue;
+        match=true;
+        if(!apply) break;
+        g_siteVtable=base+row.site;
+        g_getHost=(GetHostFn)(base+row.host);
+        g_frameHeight=(FrameHeightFn)(base+row.frame);
+        g_decref=(DecrefFn)(base+row.decref);
         g_siteHostOffset=0x1E8;
         auto code=(BYTE const*)g_frameHeight;
-        if(code[0]!=0x48 || code[1]!=0x83 || code[2]!=0xEC || code[4]!=0x48 || code[5]!=0x83 || code[6]!=0xC1 || code[7]>0x7F) match=false;
-        else g_elementOffset=code[7];
+        if(code[0]!=0x48 || code[1]!=0x83 || code[2]!=0xEC || code[4]!=0x48 || code[5]!=0x83 || code[6]!=0xC1 || code[7]>0x7F) {match=false;break;}
+        g_elementOffset=code[7];
         // GetTaskbarHost bytecode guard: push rbx; sub rsp,0x20; mov rcx,[rcx+disp32].
         // The first 3222852627 profile pointed here at an unrelated r11-dependent
         // routine and this guard would have caught it before the first dispatch.
-        auto host=(BYTE const*)g_getHost;
-        if(host[0]!=0x40 || host[1]!=0x53 || host[2]!=0x48 || host[3]!=0x83 || host[4]!=0xEC || host[5]!=0x20 || host[6]!=0x48 || host[7]!=0x8B || host[8]!=0x89) match=false;
+        auto hostCode=(BYTE const*)g_getHost;
+        if(hostCode[0]!=0x40 || hostCode[1]!=0x53 || hostCode[2]!=0x48 || hostCode[3]!=0x83 || hostCode[4]!=0xEC || hostCode[5]!=0x20 || hostCode[6]!=0x48 || hostCode[7]!=0x8B || hostCode[8]!=0x89) {match=false;break;}
+        break;
     }
     if(!match) match=LocateProfileDynamic(base,stamp,image,check,apply);
     FreeLibrary((HMODULE)base);

@@ -24,11 +24,12 @@ internal static class Tests {
         state.Apply(new[]{wired},1000);
         Check(state.Visible(1000) && state.Tooltip(1000).Contains("PRO X 2 DEX") && state.Tooltip(1000).IndexOf('\n')<0,"valid device shows a clean single-line tooltip (personality rides reserved field)");
         state.MarkFailed(new[]{wired.Path},6000);
-        Check(state.Visible(15999) && state.DisplayedFailed(15999),"failed attempts keep the readout marked within 15 seconds");
-        Check(!state.Visible(16000),"repeated failure must not reset the 15-second expiry");
+        Check(state.Visible(15999) && state.DisplayedFailed(15999),"a failed read keeps the last reading, already dimmed");
+        Check(state.Visible(16000) && state.DisplayedFailed(16000),"a sleeping mouse keeps its last reading instead of blanking the pill");
         state.Apply(new[]{wireless},17000);
         Check(state.Visible(17000) && !state.DisplayedFailed(17000) && state.Displayed(17000).Connection=="2.4G","reconnect restores icon and current transport");
-        Check(!state.Visible(32000),"blocked polling cannot display old data indefinitely");
+        Check(state.Visible(32000) && state.DisplayedFailed(32000),"stale data stays visible but dimmed");
+        Check(!state.Visible(17000+DisplayState.HideMs),"a reading older than 15 minutes is retired");
         var m750=BatteryReading.Parse(new byte[]{85,8,0,0},"Signature Plus M750 L","unit-m750","蓝牙"); m750.Gaming=false;
         m750.Path="\\\\?\\hid#{00001812-0000-1000-8000-00805f9b34fb}_dev_vid&02046d_pid&b02c_rev&0014";
         var proX=BatteryReading.Parse(new byte[]{95,8,0,0},"PRO X 2 DEX","unit-prox","2.4G"); proX.Gaming=true;
@@ -45,8 +46,8 @@ internal static class Tests {
         Check(state.Displayed(58000).UnitId=="unit-prox","switching mice moves the pill");
         Check(state.Tooltip(58000).Contains("\nSignature Plus M750 L · 85% · 蓝牙"),"idle companion stays listed while its reading is recent");
         state.SetActive("unit-m750");
-        Check(state.Displayed(70000).UnitId=="unit-prox","stale active falls back to the freshest device");
-        Check(!state.Visible(86000),"when every device goes quiet the readout hides");
+        Check(state.Displayed(70000).UnitId=="unit-m750","a stale active keeps its last reading for up to 15 minutes");
+        Check(state.Visible(86000),"a reading younger than 15 minutes stays visible");
         Check(state.KeyForRawPath(@"\\?\hid#vid_046d&pid_c54d&mi_00#8&77f4c7&0&0000")=="unit-prox","raw input maps the receiver by pid token");
         Check(state.KeyForRawPath(@"\\?\hid#{00001812-0000-1000-8000-00805f9b34fb}_dev_vid&02046d_pid&b02c_rev&0014_8&befd420")=="unit-m750","raw input maps the BLE gatt form");
         Check(TrayIcon.Foreground(21,false)==Color.White && TrayIcon.Foreground(20,false)!=Color.White,"20 percent warning boundary");

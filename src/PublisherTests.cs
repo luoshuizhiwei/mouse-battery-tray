@@ -30,7 +30,7 @@ internal static class PublisherTests {
             state.MarkFailed(new[]{wired.Path},6000); publisher.Publish(state,6000,1,false);
             Check(reader.ReadInt32(16)==2 && reader.ReadUInt64(8)==originalTick,"failed reading is stale and does not refresh timestamp");
             publisher.Publish(state,16000,1,false);
-            Check(reader.ReadInt32(16)==0,"15-second expiry is exported as hidden");
+            Check(reader.ReadInt32(16)==2,"15-second staleness stays visible as a stale reading (15-minute retention)");
             var ble=BatteryReading.Parse(new byte[]{0,1,0,0},"PRO X 2 DEX","unit-prox","蓝牙");
             ble.Path="hid#pid&b02c-test";
             state.Apply(new[]{ble},17000);
@@ -60,7 +60,7 @@ internal static class PublisherTests {
             publisher.Publish(state,33900,0,true);
             Check(reader.ReadInt32(20)==95 && reader.ReadUInt64(8)==shownTick,"another mouse success cannot refresh the active mouse timestamp");
             publisher.Publish(state,34100,0,true);
-            Check(reader.ReadInt32(20)==85 && reader.ReadUInt64(8)==shownTick,"expired active switches to the companion without a new success tick");
+            Check(reader.ReadInt32(20)==95 && reader.ReadUInt64(8)==shownTick,"an active mouse older than 15 s still keeps its last reading within the 15-minute window");
             var liveClock=new DisplayState();
             liveClock.Apply(new[]{wired},12345);
             publisher.MarkSuccess();

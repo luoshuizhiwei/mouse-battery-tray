@@ -669,7 +669,11 @@ void Update(Work& work) {
     }
     auto& s=work.snapshot;
     auto root=TaskbarRoot(TaskbarWindow());
-    WorkerDiag(root?L"root-ok":L"root-null");
+    // Diagnostics used to append "root-ok" on every 500ms dispatch (42 MB in
+    // two days). Log only when the answer changes; failures still show up.
+    static int lastRootState=-1;
+    int rootState=root?1:0;
+    if(rootState!=lastRootState) {lastRootState=rootState;WorkerDiag(root?L"root-ok":L"root-null");}
     if(!root) {NativeLog(L"Taskbar XamlRoot not ready");work.health=L"XamlRoot unavailable";return;}
     if(g_view && (g_view->position!=s.position || g_view->host.XamlRoot()!=root)) Remove();
     if(!g_view) {
@@ -879,7 +883,12 @@ Snapshot Read() {
     MemoryBarrier(); std::memcpy(&result,data,sizeof(result)); MemoryBarrier();
     uint32_t after=((Snapshot volatile const*)data)->sequence;
     UnmapViewOfFile(data);CloseHandle(map);
-    if(before!=after || result.magic!=0x3254424D || result.percent<0 || result.percent>100 || result.state<0 || result.state>2 || result.position<0 || result.position>3 || GetTickCount64()-result.tick>=15000) {
+    // 15 minutes, not 15 seconds: the publisher deliberately keeps a sleeping
+    // mouse's last reading on the pill (dimmed, state=2) so a glance at the
+    // taskbar still answers "how much is left". The owner-process handle is
+    // what proves the publisher is alive; this window only retires readings
+    // nobody has refreshed for a quarter of an hour.
+    if(before!=after || result.magic!=0x3254424D || result.percent<0 || result.percent>100 || result.state<0 || result.state>2 || result.position<0 || result.position>3 || GetTickCount64()-result.tick>=900000) {
         result.state=0;
         static std::atomic<long long> lastDump{0}; // dump what the worker actually sees, throttled
         auto now=GetTickCount64();
