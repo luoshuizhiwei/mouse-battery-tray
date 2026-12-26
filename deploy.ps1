@@ -50,7 +50,7 @@ Write-Host "old native: $oldNative"
 
 if($newHash -eq $oldHash) { Write-Host '候选与当前部署完全相同，无需部署。'; exit 0 }
 if($newNative -ne $oldNative) {
-    Write-Warning '内嵌原生组件与当前部署不同：原生改动必须重启资源管理器后才会接管，本次部署不会自动重启它。'
+    Write-Warning '内嵌原生组件与当前部署不同：新组件会随本次启动重新注入并接管；旧组件的映像会留在 Explorer 里直到下次登录（惰性，不占 CPU）。想立即清掉可重启资源管理器，本脚本不会自动重启它。'
 }
 
 $statusPath=Join-Path $AppDirectory 'data\status.txt'

@@ -3,6 +3,22 @@
 按日期倒序的详细记录，新的在上。现态、交付指纹、已知缺口与下一步只在 [current.md](current.md) 维护，本文件不再更新那些内容。
 2026-12-26 之前的条目原属 `current.md`（已并入本文件），其中「当前正式交付」「当前运行版本」等说法是当时的状态，不再有效。
 
+## 2026-12-26（续）待决事项执行：部署 FCBCBA11、正式目录清理、工具链迁出、任务区清理
+
+- 用户对上一节末尾列出的待决事项回复「都要」，授权全部执行。
+- **工具链迁出**（`86cd4b9`）：`taskbar-v2` 整目录（16,442 个文件、1.47 GB）从任务区同盘移动到 `E:\AgentWork\MouseBattery\toolchain\taskbar-v2`，逐文件核对大小零差异，无联接点、无进程占用。`build-standalone-native.ps1` 的 `-CompilerRoot`、`build-taskbar.ps1` 的 `-WindhawkRoot` 与输出路径默认值随之更新；用默认参数重跑原生构建成功。
+  - 顺带查清这套工具链（clang 20.1.3 / lld）的两个产物特性：代码段对同一源码是确定的，但 GNU build-id 每次构建都不同（lld 并行计算），所以 DLL 哈希每次都不一样；DLL 的 `.rdata` 内嵌构建时编译器的工作目录和输出文件名，工具链换位置或换输出名都会让数据段平移（函数地址不变）。排查时一度以为构建不确定，用同一输出名连编两次、再逐段比对才定位到。
+- **部署**（14:36，`deploy.ps1`）：EXE `FCBCBA11…`、内嵌原生 `606AF3D6…`，按官方流程重新构建（与上一节的候选 `72DC8F23` / `3C69318F` 同一份源码，哈希不同是因为 build-id 和工具链路径变了）。旧实例优雅退出，新实例 PID 53016，`14:36:13.793 attach-ok pid=11744`；看门狗 `14:36:16 watching MouseBattery.exe pid=53016`，没有误拉起。部署后 `test.ps1` 全绿（59 + 18 + 9 + 9 + canary）。
+  - **没有重启 Explorer**。新 DLL 已在 Explorer 里运行：`C:\ProgramData\MouseBattery\native-worker.txt`（43 MB）在 `14:36:10` 被新加的轮转逻辑转成 `.1`，新文件 480 字节；卡片窗口已换成本次实例。旧的 `9132CC95…` 映像仍留在 Explorer 里（注入时那次 `LoadLibraryW` 的引用按设计不释放），它的 worker 线程和卡片窗口都已退出，属惰性残留，下次登录清除。`deploy.ps1` 里「原生改动必须重启资源管理器后才会接管」的警告据此改写。
+- **正式目录清理**（`deploy.ps1` 自动调用 `tools\Prune-App.ps1`）：保留 5 个备份（`4AA5AD66`、`E099EC58`、`4A86557B`、`97BEFE60`、`00CCE6DA`）与 6 个组件目录，删除 24 个备份 + 90 个组件目录，共 112.0 MB，失败 0。比上一节的预览多删了 `C242BCB5`：新备份 `4AA5AD66` 进入最近 3 个之后它被挤出。
+- **任务区清理**（脚本与日志在 `E:\AgentWork\MouseBattery\review-20261226\cleanup-task-area.*`）：删除 `dumps`（4 个 11-05 转储，809 MB）、`heap-rca-20261105\symbols`（135 MB）、`heap-rca-20261105\candidate`、`heap-rca-20261105\formal-before.exe`、`robust-v3.2`（131 MB）、`patch-20261116`（93 MB），合计 1.17 GB，E 盘实际释放 1,117 MB，任务区从 3.0 GB 降到 214 MB。`heap-rca-20261105\tools`（微软 DbgEng + symsrv，95 MB）没有删，迁到 `E:\AgentWork\MouseBattery\toolchain\dump-analysis\`，以后再查崩溃转储可以直接用。
+  - 保留：`heap-rca-20261105` 的文字证据（`dump-sha256.txt`、各 pid 的 analysis / heap-info、`post-deploy-errors.json`、`Program-before.cs`）和 `canary-*`；`taskbar-restore-20261105`（含 `2026-11-05-before-deep-fixes.md` 要求不能删的 `probe-errors.json`、`failed-candidate`）；`deep-fixes-20261105`。
+  - 更正历史记录：`2026-11-05-heap-fix-delivery.md` 与 `heap-corruption-rca.md` 写的「4 个原 dump 完整保留」自本次起不再成立（11-05 的四个转储已删，哈希清单仍在 `heap-rca-20261105\dump-sha256.txt`）。`E:\MouseBattery\dumps` 里 11-14/16 的 5 个转储未动，它仍是 WER `LocalDumps\MouseBattery.exe` 的 `DumpFolder`。
+  - 副作用：`tools/design-sheet/` 下几个历史脚本的默认输入（`robust-v3.2\candidate-v411`、`candidate-v412`、`degraded-probe-v420`）已不存在，需要显式传参；`build-probe.ps1` 的默认输出目录仍是 `robust-v3.2`，运行时会自动重建。
+- 推送：用户已授权，结果见 `current.md` 的代码状态一节。
+
+---
+
 ## 2026-12-26 审查收口：三周代码入库、看门狗重写、备份保留策略（EXE 未变 4.6.0.0-4AA5AD66，hidmon 6DE560F2）
 
 - 用户要求「再看看有哪些可以优化」。审查覆盖全部源码、交接文档、交付目录、系统事件日志与 `watchdog.log` / `events.log`，全程只读取证；本节只留持久事实。
