@@ -1,9 +1,10 @@
 ﻿<#
   部署一个候选 EXE：校验哈希 → 优雅退出 → 备份 → 复制 → 启动 → 确认新构建真的在跑。
-  校验不过自动回滚到备份并重启；成功后追加部署记录，并把交接文档里的 EXE 哈希行改成实际部署值。
+  校验不过自动回滚到备份并重启；成功后追加部署记录，把交接文档里的 EXE 与内嵌 DLL 哈希行改成实际部署值，
+  再按保留策略清理旧备份和旧组件目录（tools\Prune-App.ps1）。
 
   用法：
-    powershell -NoProfile -ExecutionPolicy Bypass -File deploy.ps1 -Candidate <exe> [-WhatIf]
+    powershell -NoProfile -ExecutionPolicy Bypass -File deploy.ps1 -Candidate <exe> [-WhatIf] [-KeepPrev 3] [-NoPrune]
 
   退出码：0 成功（或 -WhatIf 预览通过）；非 0 失败（此时旧版已恢复或未被改动）。
 #>
@@ -11,6 +12,8 @@ param(
     [Parameter(Mandatory=$true)][string]$Candidate,
     [string]$AppDirectory='E:\Agent任务\进行中\MouseBattery\app',
     [string]$Handoff='docs\handoff\current.md',
+    [ValidateRange(1,20)][int]$KeepPrev=3,
+    [switch]$NoPrune,
     [switch]$WhatIf
 )
 $ErrorActionPreference='Stop'
@@ -58,6 +61,8 @@ if($WhatIf) {
     Write-Host ''
     Write-Host '--- 预览（未做任何改动）---'
     Write-Host "会优雅退出当前实例 → 备份为 MouseBattery-prev-$($oldHash.Substring(0,8)).exe → 复制候选 → 启动 → 等到 status.txt 出现 Build=$expectedBuild"
+    if($NoPrune) { Write-Host '部署后不清理旧备份与旧组件（-NoPrune）' }
+    else { Write-Host "部署后保留最近 $KeepPrev 个备份（外加每个版本号的最后一个）及其内嵌组件，其余备份与组件目录删除（tools\Prune-App.ps1）" }
     if(Test-Path -LiteralPath $Handoff) {
         $text=[System.IO.File]::ReadAllText((Resolve-Path -LiteralPath $Handoff))
         $match=[regex]::Match($text,'(?m)^- EXE SHA256：`([0-9A-F]{64})`')
@@ -127,19 +132,37 @@ $record='E:\Agent任务\进行中\MouseBattery\deploy-record.txt'
 $stamp=(Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
 Add-Content -LiteralPath $record -Value ("{0} version={1} exe={2} prev={3} pid={4}" -f $stamp,$version,$newHash,$oldHash,$pid2) -Encoding UTF8
 
-# 6) keep the handoff honest: rewrite the one hash line, verify it landed
+# 6) keep the handoff honest: rewrite the EXE and embedded-DLL hash lines, verify they landed
 if(Test-Path -LiteralPath $Handoff) {
     $full=(Resolve-Path -LiteralPath $Handoff).Path
     $text=[System.IO.File]::ReadAllText($full)
-    $matches=[regex]::Matches($text,'(?m)^- EXE SHA256：`([0-9A-F]{64})`([^\r\n]*)$')
-    if($matches.Count -eq 1) {
-        $replacement=('- EXE SHA256：`{0}`（{1} 部署，{2}）。' -f $newHash,(Get-Date).ToString('yyyy-MM-dd HH:mm'),$version)
-        $updated=$text.Substring(0,$matches[0].Index)+$replacement+$text.Substring($matches[0].Index+$matches[0].Length)
+    $stamp=(Get-Date).ToString('yyyy-MM-dd HH:mm')
+    $updated=$text
+    $handoffLines=@(
+        @{ Label='EXE SHA256'; Hash=$newHash; Note=('（{0} 部署，{1}）。' -f $stamp,$version) },
+        @{ Label='内嵌 DLL SHA256'; Hash=$newNative; Note=('（内嵌于 EXE {0}，{1} 部署）。' -f $newHash.Substring(0,8),$stamp) }
+    )
+    foreach($line in $handoffLines) {
+        $found=[regex]::Matches($updated,('(?m)^- '+[regex]::Escape($line.Label)+'：`([0-9A-F]{64})`[^\r\n]*$'))
+        if($found.Count -ne 1) { Write-Warning ("交接文档里「{0}」行有 {1} 处匹配（应为 1），未自动回写" -f $line.Label,$found.Count); continue }
+        $replacement='- '+$line.Label+'：`'+$line.Hash+'`'+$line.Note
+        $updated=$updated.Substring(0,$found[0].Index)+$replacement+$updated.Substring($found[0].Index+$found[0].Length)
+    }
+    if($updated -ne $text) {
         [System.IO.File]::WriteAllText($full,$updated,(New-Object System.Text.UTF8Encoding($false)))
         $check=[System.IO.File]::ReadAllText($full)
-        if($check.Contains($newHash)) { Write-Host "handoff   : 已更新 $Handoff" }
+        if($check.Contains($newHash) -and $check.Contains($newNative)) { Write-Host "handoff   : 已更新 $Handoff（EXE 与内嵌 DLL 哈希）" }
         else { Write-Warning '交接文档写入后未找到新哈希，请手工核对' }
-    } else { Write-Warning ("交接文档里 EXE 哈希行有 {0} 处匹配（应为 1），未自动回写" -f $matches.Count) }
+    }
+}
+
+# 7) retention: keep the newest backups (plus the last of each version) and the
+#    components they embed; every other component is rebuildable from its EXE.
+if($NoPrune) { Write-Host 'prune     : 已跳过（-NoPrune）' }
+else {
+    Write-Host 'prune     : 保留策略（tools\Prune-App.ps1）'
+    & (Join-Path $PSScriptRoot 'tools\Prune-App.ps1') -AppDirectory $AppDirectory -KeepPrev $KeepPrev -Apply
+    if($LASTEXITCODE -ne 0) { Write-Warning ("保留策略清理时有删不掉的路径（退出码 {0}），下次部署会再试" -f $LASTEXITCODE) }
 }
 Write-Host 'done'
 exit 0

@@ -51,12 +51,33 @@ void SetHealth(wchar_t const* key,wchar_t const* value) {
 
 #include "TaskbarView.h"
 
+namespace {
+constexpr wchar_t kWorkerLog[]=L"C:\\ProgramData\\MouseBattery\\native-worker.txt";
+constexpr wchar_t kWorkerLogPrevious[]=L"C:\\ProgramData\\MouseBattery\\native-worker.txt.1";
+constexpr LONGLONG kWorkerLogCap=1024*1024;
+}
 void WorkerDiag(wchar_t const* step) {
-    HANDLE f=CreateFileW(L"C:\\ProgramData\\MouseBattery\\native-worker.txt",FILE_APPEND_DATA,FILE_SHARE_READ,nullptr,OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
+    // Append mode, shared with the other threads that diagnose (card, menu):
+    // each append is atomic, so nobody's line is dropped for a busy file.
+    HANDLE f=CreateFileW(kWorkerLog,FILE_APPEND_DATA|FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
     if(f==INVALID_HANDLE_VALUE) return;
+    // Bounded like events.log: past 1 MB the live file becomes .1 and a fresh
+    // one starts. Writing less (root-ok only on a state change) stopped the
+    // 42 MB flood, but nothing ever bounded the file itself. A reader without
+    // FILE_SHARE_DELETE can make the rename fail; the line then goes to the
+    // old file and the next call tries again.
+    LARGE_INTEGER size{};
+    if(GetFileSizeEx(f,&size) && size.QuadPart>kWorkerLogCap) {
+        CloseHandle(f);
+        MoveFileExW(kWorkerLog,kWorkerLogPrevious,MOVEFILE_REPLACE_EXISTING);
+        f=CreateFileW(kWorkerLog,FILE_APPEND_DATA|FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
+        if(f==INVALID_HANDLE_VALUE) return;
+    }
     wchar_t line[256];
     int n=_snwprintf_s(line,256,_TRUNCATE,L"[%llu] %s\r\n",(unsigned long long)GetTickCount64(),step);
-    DWORD w=0;WriteFile(f,line,(DWORD)(n*2),&w,nullptr);
+    // A step longer than the buffer formats to -1, which as a length is a
+    // 4 GB write that fails and drops the line; skip it instead.
+    DWORD w=0; if(n>0) WriteFile(f,line,(DWORD)(n*2),&w,nullptr);
     CloseHandle(f);
 }
 
