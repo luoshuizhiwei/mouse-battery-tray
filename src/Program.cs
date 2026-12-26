@@ -51,7 +51,7 @@ internal static class Program {
             File.WriteAllText(args[1],trace.ToString(),Encoding.UTF8); return readings.Count==0 ? 1 : 0;
         }
         bool created;
-        using(var single=new Mutex(true,@"Local\MouseBatteryTray.Instance.1",out created)) {
+        using(var single=new Mutex(true,Watchdog.InstanceName,out created)) {
             if(!created) {
                 string eventName=args.Length>0 && args[0]=="--exit" ? ExitEventName : args.Length>0 && args[0]=="--toggle-startup" ? ToggleEventName : EventName;
                 using(var evt=new EventWaitHandle(false,EventResetMode.AutoReset,eventName)) evt.Set();
