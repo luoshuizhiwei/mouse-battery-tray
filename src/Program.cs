@@ -58,6 +58,11 @@ internal static class Program {
                 return 0;
             }
             if(args.Length>0 && args[0]=="--exit") return 0;
+            // Tell the resident watchdog this is a real launch worth guarding.
+            // On a deliberate exit ExitThreadCore sets it again. A hard kill
+            // leaves it Reset, which is the signal the watchdog relaunches on.
+            using(var guard=new EventWaitHandle(false,EventResetMode.ManualReset,Watchdog.WatchSuspendName)) {
+                guard.Reset();
             using(var show=new EventWaitHandle(false,EventResetMode.AutoReset,EventName)) {
                 try { Startup.Initialize(); }
                 catch(UnauthorizedAccessException e) { MessageBox.Show("无法设置开机启动："+e.Message,"鼠标电量"); }
@@ -66,6 +71,7 @@ internal static class Program {
                 try { using(var context=new TrayContext(show,args.Length>0 && args[0]=="--manage")) Application.Run(context); }
                 catch(NotSupportedException e) { MessageBox.Show(e.Message,"鼠标电量",MessageBoxButtons.OK,MessageBoxIcon.Error);return 1; }
                 catch(Win32Exception e) { MessageBox.Show(e.Message,"鼠标电量",MessageBoxButtons.OK,MessageBoxIcon.Error);return 1; }
+            }
             }
         }
         return 0;
@@ -991,6 +997,9 @@ internal sealed class TrayContext : ApplicationContext {
     protected override void ExitThreadCore() {
         closing=true; timer.Stop();
         EventLog.Write("exit");
+        // Deliberate quit (menu, --exit, settings): tell the watchdog not to
+        // relaunch. A hard kill never reaches here, so the event stays Reset.
+        try { using(var guard=new EventWaitHandle(false,EventResetMode.ManualReset,Watchdog.WatchSuspendName)) guard.Set(); } catch { }
         if(manager!=null) manager.Close();
         base.ExitThreadCore();
     }
